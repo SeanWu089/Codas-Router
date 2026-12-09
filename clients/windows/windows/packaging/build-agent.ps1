@@ -74,7 +74,7 @@ try {
         }
         Push-Location $repo
         try {
-            & $node --test test/network-onboarding.test.js test/onboarding-controller.test.js test/network-router-staging.test.js test/network-ingress.test.js test/network-presence.test.js test/network-directory-grant.test.js test/dce-desktop-candidate.test.js clients/windows/runtime/test/network-state-acl.test.mjs clients/windows/runtime/test/network-native-integration.test.mjs
+            & $node --test test/network-onboarding.test.js test/onboarding-controller.test.js test/network-router-staging.test.js test/network-ingress.test.js test/network-presence.test.js test/network-directory-grant.test.js test/dce-desktop-candidate.test.js test/dce-router-service.test.js test/dce-router-election-integration.test.js test/dce-public-access.test.js test/dce-mcp-ingress.test.js clients/windows/runtime/test/network-state-acl.test.mjs clients/windows/runtime/test/network-native-integration.test.mjs
             if ($LASTEXITCODE -ne 0) { throw 'Network onboarding contract failed' }
         } finally { Pop-Location }
     }
@@ -87,13 +87,13 @@ try {
     Copy-Item (Join-Path $vendor 'devspace') $runtime -Recurse
     if ((Get-FileHash (Join-Path $runtime 'devspace\node_modules\@waishnav\devspace\dist\cli.js') -Algorithm SHA256).Hash -ne '6028e1940c3fb728b270cb384f4f617b50fbf60e87783cf0c971d97b15c02ff5') { throw 'DevSpace CLI pin mismatch' }
     if ((Get-FileHash (Join-Path $runtime 'devspace\node_modules\better-sqlite3\build\Release\better_sqlite3.node') -Algorithm SHA256).Hash -ne 'c4b95a94a963258a9ef41b12fd3bb86f0b08a2ac5c5b499fe94de57a5443682d') { throw 'SQLite native binary pin mismatch' }
-    if (Get-ChildItem $runtime -File -Recurse | Where-Object { $_.Name -in @('agent.json','auth.json','profile.json','router.json','devices.json','bindings.json','core-active.lock','dce-client.private.json','dce-observation.json') }) {
+    if (Get-ChildItem $runtime -File -Recurse | Where-Object { $_.Name -in @('agent.json','auth.json','profile.json','router.json','devices.json','bindings.json','core-active.lock','dce-client.private.json','dce-observation.json','dce-public-auth.json','production-enrollment.private.json') -or $_.Name -like 'dce-revision-*.json' }) {
         throw 'Disallowed runtime state in package'
     }
     $manifest = [ordered]@{
         version = $(if ($NetworkOnboardingPreview) { '0.2.0-network-preview.1' } else { '0.2.0-rc.9' })
         networkOnboardingPreview = [bool]$NetworkOnboardingPreview
-        dceCandidate = 'owner-provisioned membership-only; no legacy state migration'
+        dceCandidate = 'opt-in owner-provisioned local-router or membership-only; no legacy state migration or automatic public ingress'
         ingress = 'user-selected validated HTTPS origin; SSE only'
         coreSource = 'd67b37b069725b29c4bc829860c9bb33a590715f'
         coreAdapter = 'explicit local session grant, existing tool allowlist, stop guard and redirect rejection'

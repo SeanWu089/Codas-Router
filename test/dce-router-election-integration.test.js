@@ -18,6 +18,7 @@ import { RoutingPolicy } from '../src/routing-policy.js';
 import { WorkspaceBindingStore } from '../src/workspace-bindings.js';
 import { createPublicMcpAccess } from '../src/dce-public-mcp-access.js';
 import { createDceMcpIngress,selectDceMcpIngress } from '../src/dce-mcp-ingress.js';
+import { createWindowsPrivateDirectoryAdapter } from '../clients/windows/runtime/network-state-acl.mjs';
 
 async function runTakeover(t, sharedIssuer=false) {
   const net=newNetworkIdentity(),a=net.coreNodeId,b=newNodeId(),owner=newDceOwnerSigningKeys();
@@ -46,10 +47,16 @@ async function runTakeover(t, sharedIssuer=false) {
   async function start(id){
     let info=local.get(id);
     if(!info){
-      const directory=await mkdtemp(path.join(os.tmpdir(),'codas-router-dce-'));dirs.push(directory);
+      const base=await mkdtemp(path.join(process.platform==='win32'?process.cwd():os.tmpdir(),'codas-router-dce-'));dirs.push(base);
+      let directory=base,verifyPrivateDirectory;
+      if(process.platform==='win32'){
+        directory=path.join(base,'CodasWindowsNetworkPreview','network-v2');
+        verifyPrivateDirectory=createWindowsPrivateDirectoryAdapter({environment:{...process.env,LOCALAPPDATA:base},appFolder:'CodasWindowsNetworkPreview',batchRead:true});
+        await verifyPrivateDirectory(directory,{create:true});
+      }
       const identity={networkId:net.networkId,ownerId:net.ownerId,nodeId:id};
-      const floor=await openDceObservationFloor({directory,identity,initialize:true});
-      const replica=createDceLocalReplica({directory,identity,ownerPublicKey:owner.publicKey,localPrivateKey:keys[id].privateKey});
+      const floor=await openDceObservationFloor({directory,identity,verifyPrivateDirectory,initialize:true});
+      const replica=createDceLocalReplica({directory,identity,verifyPrivateDirectory,ownerPublicKey:owner.publicKey,localPrivateKey:keys[id].privateKey});
       const backend=http.createServer(async(req,res)=>{
         if(req.headers.authorization!=='Bearer '+(sharedIssuer?localToken(id):'fixture-owner')||localGrantBlocked){res.writeHead(401,{'www-authenticate':'Bearer local-only'}).end();return;}
         let body='';for await(const c of req)body+=c;const m=JSON.parse(body);hits.push(id);
@@ -99,5 +106,5 @@ async function runTakeover(t, sharedIssuer=false) {
   reachable=false;assert.ok([503,'closed'].includes(await callCore(wpc)));assert.deepEqual(hits,[a,b,b]);
 }
 
-test('real signed journal, autonomous supervisors and Router local dispatch: Mac expiry, WPC takeover, Mac rejoin',{skip:process.platform==='win32'},t=>runTakeover(t));
-test('fixed public OAuth credential survives actual Router Core replacement; local grants, revocations and stale Core fail closed',{skip:process.platform==='win32'},t=>runTakeover(t,true));
+test('real signed journal, autonomous supervisors and Router local dispatch: Mac expiry, WPC takeover, Mac rejoin',{timeout:180000},t=>runTakeover(t));
+test('fixed public OAuth credential survives actual Router Core replacement; local grants, revocations and stale Core fail closed',{timeout:180000},t=>runTakeover(t,true));
