@@ -74,7 +74,7 @@ try {
         }
         Push-Location $repo
         try {
-            & $node --test test/network-onboarding.test.js test/onboarding-controller.test.js test/network-router-staging.test.js test/network-ingress.test.js test/network-presence.test.js test/network-directory-grant.test.js test/dce-desktop-candidate.test.js test/dce-router-service.test.js test/dce-router-election-integration.test.js test/dce-public-access.test.js test/dce-mcp-ingress.test.js clients/windows/runtime/test/network-state-acl.test.mjs clients/windows/runtime/test/network-native-integration.test.mjs
+            & $node --test test/network-onboarding.test.js test/onboarding-controller.test.js test/network-router-staging.test.js test/network-ingress.test.js test/network-presence.test.js test/network-directory-grant.test.js test/dce-desktop-candidate.test.js test/dce-router-service.test.js test/dce-router-election-integration.test.js test/dce-runtime-admission.test.js test/dce-public-access.test.js test/dce-mcp-ingress.test.js clients/windows/runtime/test/network-state-acl.test.mjs clients/windows/runtime/test/network-native-integration.test.mjs
             if ($LASTEXITCODE -ne 0) { throw 'Network onboarding contract failed' }
         } finally { Pop-Location }
     }

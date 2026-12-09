@@ -85,11 +85,20 @@ export async function startDceRuntimeHost({supervisor,acquireGuard,onFence,onRol
       return admission;
     },
     async authorizeRequest(){
-      if(closed||faulted||!serving||pending)return false;
-      const expected=epoch,version=generation;
-      try{if(await supervisor.authorizeRequest()===true&&!closed&&!faulted&&serving&&epoch===expected&&!pending&&version===generation)return true;}catch{}
-      if(version!==generation||epoch!==expected||closed||faulted)return false;
-      fence('request-authority-unavailable');status={role:'recovering',reason:'request-authority-unavailable',mayContend:false,mayServe:false};return false;
+      // A healthy Windows tick can spend seconds checking native ACLs.
+      // Serialize one request behind that check, then verify authority
+      // independently. Do not admit on a cached role or allow a tick to
+      // invalidate the snapshot mid-proof. Additional requests fail closed.
+      if(closed||faulted||!serving||admission)return false;
+      const expected=epoch,version=generation,previous=pending;
+      admission=Promise.resolve().then(async()=>{
+        if(previous)await previous;
+        if(closed||faulted||!serving||epoch!==expected||version!==generation)return false;
+        try{if(await supervisor.authorizeRequest()===true&&!closed&&!faulted&&serving&&epoch===expected&&!pending&&version===generation)return true;}catch{}
+        if(version!==generation||epoch!==expected||closed||faulted)return false;
+        fence('request-authority-unavailable');status={role:'recovering',reason:'request-authority-unavailable',mayContend:false,mayServe:false};return false;
+      }).finally(()=>{admission=null;});
+      return admission;
     },
     stop(){
       if(stopping)return stopping;closed=true;if(timer)clearTimeout(timer);timer=null;fence('host-stopped');supervisor.stop();
