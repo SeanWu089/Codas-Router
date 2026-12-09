@@ -3,6 +3,7 @@ import 'dart:math' as math;
 
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
+import 'package:codas_network_view/network_overview.dart';
 
 const bg = Color(0xfff6f6f2);
 const ink = Color(0xff1b1c1a);
@@ -566,6 +567,39 @@ class _PreviewPageState extends State<PreviewPage>
     bool expanded = false;
     String? openHelp;
     return _sheet('设置', [
+      ListTile(
+        leading: const Icon(Icons.hub_outlined),
+        title: const Text('设备详情'),
+        subtitle: const Text('Core · 本机 · 在线设备'),
+        trailing: const Icon(Icons.chevron_right),
+        onTap: () => Navigator.of(context).push(
+          MaterialPageRoute<void>(
+            builder: (_) => Scaffold(
+              backgroundColor: bg,
+              appBar: AppBar(
+                title: const Text('Your network'),
+                backgroundColor: bg,
+              ),
+              body: SafeArea(
+                child: Padding(
+                  padding: const EdgeInsets.symmetric(horizontal: 20),
+                  child: ValueListenableBuilder<int>(
+                    valueListenable: updates,
+                    builder: (_, _, _) => NetworkOverviewPanel(
+                      view:
+                          available &&
+                              state['paired'] == true &&
+                              state['connected'] == true
+                          ? NetworkOverview.parse(state['networkView'])
+                          : null,
+                    ),
+                  ),
+                ),
+              ),
+            ),
+          ),
+        ),
+      ),
       ValueListenableBuilder<int>(
         valueListenable: updates,
         builder: (context, _, child) => StatefulBuilder(

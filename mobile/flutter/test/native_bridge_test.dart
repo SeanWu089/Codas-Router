@@ -144,6 +144,61 @@ void main() {
     },
   );
 
+  testWidgets('observer network panel shows only connected native snapshots', (
+    tester,
+  ) async {
+    snapshot = {
+      ...snapshot,
+      'networkView': {
+        'version': 1,
+        'epoch': 2,
+        'localId': 'phone',
+        'coreId': 'pc',
+        'pending': false,
+        'devices': [
+          {
+            'id': 'phone',
+            'name': 'Fixture phone',
+            'platform': 'android',
+            'formFactor': 'phone',
+            'presence': 'online',
+            'eligible': false,
+          },
+          {
+            'id': 'pc',
+            'name': 'Fixture desktop',
+            'platform': 'win32',
+            'formFactor': 'desktop',
+            'presence': 'online',
+            'eligible': true,
+          },
+        ],
+      },
+    };
+    await mount(tester);
+    await tester.tap(
+      find.byWidgetPredicate(
+        (w) => w is CustomPaint && w.painter is SettingsPainter,
+      ),
+    );
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('设备详情'));
+    await tester.pumpAndSettle();
+    expect(find.text('Status unavailable'), findsOneWidget);
+    expect(find.text('Fixture desktop'), findsNothing);
+    snapshot = {...snapshot, 'enabled': true, 'connected': true};
+    await tester.pump(const Duration(seconds: 1));
+    await tester.pump();
+    expect(find.text('Fixture desktop'), findsWidgets);
+    snapshot = {...snapshot, 'connected': false};
+    await tester.pump(const Duration(seconds: 1));
+    await tester.pump();
+    expect(find.text('Status unavailable'), findsOneWidget);
+    expect(find.text('Fixture desktop'), findsNothing);
+    expect(calls.every((c) => c.method == 'snapshot'), isTrue);
+    await disposeApp(tester);
+  });
+
   testWidgets('APK task uses live snapshot and original install action', (
     tester,
   ) async {
