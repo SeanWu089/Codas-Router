@@ -4,6 +4,7 @@ import {mkdtemp,rm,writeFile,unlink} from 'node:fs/promises';
 import path from 'node:path';
 import os from 'node:os';
 import {createServer} from 'node:net';
+import {createServer as createHttpServer} from 'node:http';
 import {createHash,randomBytes} from 'node:crypto';
 import {newNetworkIdentity,newNodeId} from '../src/network-identity.js';
 import {newDceRecoveryKeyPair} from '../src/dce-recovery-envelope.js';
@@ -45,6 +46,9 @@ test('desktop candidate starts only from a private explicit profile and automati
   await writeFile(filename,JSON.stringify(profile));await assert.rejects(startDceDesktopCandidate(options),{code:'ENOENT'});assert.equal(requests,0);
   const floor=await openDceObservationFloor({...options,identity,initialize:true});
   const conflict=path.join(directory,'router.json');await writeFile(conflict,'{}',{mode:0o600});await assert.rejects(startDceDesktopCandidate(options),/Conflicting/);await unlink(conflict);
+  await writeFile(filename,JSON.stringify({...profile,mode:'local-router'}));
+  await assert.rejects(startDceDesktopCandidate(options),/Authorized local backend required/);
+  await writeFile(filename,JSON.stringify(profile));
   candidate=await startDceDesktopCandidate(options);assert.equal(candidate.status().coreRole,'candidate');assert.equal(candidate.status().coreRunning,false);assert.equal(candidate.status().executionEnabled,false);
   const probe=token=>fetch('http://127.0.0.1:'+port+'/_codassol/network/member',{headers:{authorization:'Bearer '+token,connection:'close'},signal:AbortSignal.timeout(30000)});
   assert.equal((await probe(memberToken)).status,503);
@@ -55,4 +59,32 @@ test('desktop candidate starts only from a private explicit profile and automati
   assert.equal((await fetch('http://127.0.0.1:'+port+'/mcp')).status,403);
   online=false;while(candidate.status().coreRunning&&Date.now()<deadline)await sleep(200);assert.equal(candidate.status().coreRunning,false);
   await candidate.stop();candidate=null;
+});
+
+test('local-router desktop profile dispatches only with backend readiness, consent and actual Witness authority',{timeout:180000},async t=>{
+  const root=await mkdtemp(path.join(process.platform==='win32'?process.cwd():os.tmpdir(),'dce-desktop-router-'));let directory=root,verifyPrivateDirectory,candidate;
+  if(process.platform==='win32'){directory=path.join(root,'CodasWindowsNetworkPreview','network-v2');verifyPrivateDirectory=createWindowsPrivateDirectoryAdapter({environment:{...process.env,LOCALAPPDATA:root},appFolder:'CodasWindowsNetworkPreview',batchRead:true});await verifyPrivateDirectory(directory,{create:true});}
+  let seen=0,ready=true,consent=true;
+  const backend=createHttpServer(async(req,res)=>{if(req.headers.authorization!=='Bearer fixture'){res.writeHead(401).end();return;}let body='';for await(const c of req)body+=c;seen++;res.writeHead(200,{'content-type':'application/json'}).end(JSON.stringify({jsonrpc:'2.0',id:JSON.parse(body).id,result:{ok:true}}));});
+  await new Promise(r=>backend.listen(0,'127.0.0.1',r));
+  t.after(async()=>{await candidate?.stop();backend.closeAllConnections();await new Promise(r=>backend.close(r));await rm(root,{recursive:true,force:true});});
+  const net=newNetworkIdentity(),a=net.coreNodeId,b=newNodeId(),identity={networkId:net.networkId,ownerId:net.ownerId,nodeId:b},owner=newDceOwnerSigningKeys();
+  const keys=Object.fromEntries([a,b].map(id=>[id,newDceRecoveryKeyPair()])),authToken=randomBytes(32).toString('hex');
+  const hash=(x,e='hex')=>createHash('sha256').update(x).digest(e);
+  const ledger={version:2,networkId:net.networkId,ownerId:net.ownerId,revision:1,nodes:[a,b].map((nodeId,i)=>({nodeId,label:'Fixture '+i,platform:i?'win32':'darwin',credentialHash:hash(randomBytes(32),'base64url'),coreAllowed:true,revoked:false}))};
+  const packet=approveDceJournalRevision({ledger,ownerPrivateKey:owner.privateKey,recipientPublicKeys:{[a]:keys[a].publicKey,[b]:keys[b].publicKey}});
+  const config={networkId:net.networkId,ownerId:net.ownerId,ownerPublicKey:owner.publicKey,bootstrapNodeId:a,domain:'https://dce.example.test'},coords={networkId:net.networkId,ownerId:net.ownerId,revision:1,digest:packet.manifest.digest};
+  let state,now=1000000;const request=(actor,action,payload={},p)=>{const token=randomBytes(32).toString('hex'),r=applyDceJournalAction({state,actor,action,payload,packet:p,config,now,newToken:token,newTokenHash:hash(token),presentedTokenHash:payload.claim?hash(payload.claim.fencingToken):undefined});state=r.state;return r.result;};
+  assert.equal(request(a,'bootstrap',{},packet),true);assert.equal(request(a,'ack',{...coords,durable:true}),true);assert.equal(request(a,'acquire',{...coords,observedEpoch:0}).epoch,1);
+  const reservation=createServer();await new Promise(r=>reservation.listen(0,'127.0.0.1',r));const port=reservation.address().port;await new Promise(r=>reservation.close(r));
+  await writeFile(path.join(directory,'dce-client.private.json'),JSON.stringify({version:1,mode:'local-router',localConsent:true,...identity,endpoint:'https://dce.example.test',authToken,ownerPublicKey:owner.publicKey,privateKey:keys[b].privateKey,port}),{mode:0o600});
+  await openDceObservationFloor({directory,identity,verifyPrivateDirectory,initialize:true});
+  const fetchFn=async(url,opts)=>{assert.equal(opts.headers.authorization,'Bearer '+authToken);const {payload,packet}=JSON.parse(opts.body);return Response.json({result:request(b,new URL(url).pathname.split('/').at(-1),payload,packet)});};
+  candidate=await startDceDesktopCandidate({directory,verifyPrivateDirectory,fetchFn,clock:()=>now,localRouter:{label:'Fixture',roots:[root],backendPort:backend.address().port,hasConsent:()=>consent,checkBackend:async()=>ready}});
+  const call=async()=>{try{return (await fetch('http://127.0.0.1:'+port+'/mcp',{method:'POST',headers:{authorization:'Bearer fixture','content-type':'application/json',connection:'close'},body:JSON.stringify({jsonrpc:'2.0',id:1,method:'ping'}),signal:AbortSignal.timeout(30000)})).status;}catch{return 'closed';}};
+  assert.equal(candidate.status().executionEnabled,false);assert.equal(await call(),503);now+=31000;
+  const deadline=Date.now()+90000;while(!candidate.status().executionEnabled&&Date.now()<deadline)await sleep(200);
+  assert.equal(candidate.status().coreEpoch,2);assert.equal(await call(),200);assert.equal(seen,1);
+  ready=false;assert.ok([503,'closed'].includes(await call()));assert.equal(seen,1);assert.equal(candidate.status().executionEnabled,false);
+  consent=false;ready=true;assert.ok([503,'closed'].includes(await call()));assert.equal(seen,1);
 });

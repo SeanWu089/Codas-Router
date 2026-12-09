@@ -123,6 +123,7 @@ class AgentModel extends ChangeNotifier {
   Map<String, dynamic>? approval;
   CoreDisplayDevice? _coreDevice;
   NetworkOverview? networkView;
+  String? electedRole;
   Timer? _networkViewExpiry;
   CoreDisplayDevice? get coreDevice => connected ? _coreDevice : null;
   Process? _worker;
@@ -268,6 +269,17 @@ class AgentModel extends ChangeNotifier {
 
   void receive(Map<String, dynamic> message) {
     switch (message['type']) {
+      case 'coreCandidate':
+        final value = message['value'];
+        if (value is Map && value['mode'] == 'dce') {
+          electedRole =
+              value['coreRunning'] == true &&
+                  value['executionEnabled'] == true &&
+                  value['coreEpoch'] is int
+              ? 'core'
+              : 'recovering';
+        }
+        break;
       case 'networkView':
         _networkViewExpiry?.cancel();
         final next = NetworkOverview.parse(message['value']);
@@ -291,6 +303,7 @@ class AgentModel extends ChangeNotifier {
           'stopped',
         ].contains(value)) {
           phase = value == 'stopped' ? 'off' : value as String;
+          if (value == 'stopped') electedRole = null;
           if (phase != 'connected') approval = null;
           _coreDevice = connected
               ? CoreDisplayDevice.parse(message['coreDevice'])
@@ -697,6 +710,15 @@ class _AgentPageState extends State<AgentPage>
       '$base\\CodasWindowsNetworkPreview\\network-v2\\dce-client.private.json',
     );
     if (!await profile.exists() || !mounted || _exitBusy) return;
+    // Local Router mode belongs to the access worker, not the separate
+    // membership-only preview worker. Never start a duplicate contender.
+    try {
+      final value = jsonDecode(await profile.readAsString());
+      if (value is Map && value['mode'] == 'local-router') return;
+    } catch (_) {
+      return;
+    }
+    if (!mounted || _exitBusy) return;
     _candidateBridge = NativeOnboardingBridge();
     setState(() => _candidateRole = 'recovering');
     _candidatePoll = Timer.periodic(
@@ -834,6 +856,7 @@ class _AgentPageState extends State<AgentPage>
   }
 
   String get title => switch (model.phase) {
+    _ when model.enabled && model.electedRole == 'core' => 'Core',
     'connected' when model.connected => '已连接',
     'connecting' => '正在连接',
     'reconnecting' => '正在重连',
@@ -1524,7 +1547,7 @@ class _AgentPageState extends State<AgentPage>
                   child: switch (page) {
                     AgentPanelPage.home => homeBody(),
                     AgentPanelPage.network => NetworkOverviewPanel(
-                      view: _candidateRole != null
+                      view: _candidateRole != null || model.electedRole != null
                           ? model.networkView
                           : _directory?.snapshot ?? model.networkView,
                       compact: true,

@@ -2,10 +2,10 @@ import { createInterface } from 'node:readline';
 import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
 import { randomUUID } from 'node:crypto';
-import { readFile, writeFile, mkdir, realpath, stat, rename } from 'node:fs/promises';
+import { readFile, writeFile, mkdir, realpath, stat, rename, lstat } from 'node:fs/promises';
 import path from 'node:path';
 import os from 'node:os';
-import { startManagedBackend, BACKEND_URL } from './managed-backend.mjs';
+import { startManagedBackend, BACKEND_URL, BACKEND_PORT } from './managed-backend.mjs';
 import { AgentConfigStore } from './core/src/agent-config.js';
 import { enrollAgent, runAgent } from './core/src/agent.js';
 import { validateOrigin, pinnedConfigStore, probeCoordinator, classifyJob, canApprove, authorizeSessionTool, validateWindowsRootScope, parseWorkspaceRoots } from './desktop-policy.mjs';
@@ -15,6 +15,7 @@ const stateDir = path.join(process.env.LOCALAPPDATA || os.homedir(), 'CodasWindo
 let store = null, sessionOrigin = null;
 const profilePath = path.join(stateDir, 'profile.json');
 let active = false, stopping = false, connected = false, pending = null, backend = null;
+let coreCandidate=null, corePoll=null;
 let publicProbe = null, lastProbeAt = 0, publicEpoch = 0;
 const equalPath = (a,b) => a.toLowerCase() === b.toLowerCase();
 const fail = (code) => { throw Error(code); };
@@ -50,6 +51,8 @@ async function stop() {
   connected = false;
   settle(false);
   send({type:'state',value:'stopped'});
+  clearInterval(corePoll);
+  try { await coreCandidate?.stop(); } catch { send({type:'error',code:'DCE_STOP_UNVERIFIED'}); }
   // Close only the foreground worker's own backend; IPC also closes it if the worker dies.
   await backend?.close();
   process.stdout.write('',()=>process.exit(0));
@@ -140,6 +143,37 @@ async function start(message) {
     const [backendCheck]=await Promise.allSettled([verifyApprovedBackend(root),probePublic(true)]);
     if(backendCheck.status==='rejected') throw backendCheck.reason;
     if(stopping) return;
+    // Explicit production-candidate mode is hosted by the same worker that
+    // owns the verified local backend and access grant. Never run legacy SSE
+    // concurrently with this candidate. Missing profile leaves RC9 unchanged.
+    const candidateDir=path.join(process.env.LOCALAPPDATA,'CodasWindowsNetworkPreview','network-v2');
+    const candidateFile=path.join(candidateDir,'dce-client.private.json');
+    let candidateMode=false, candidatePresent=false;
+    try {
+      const s=await lstat(candidateFile);
+      candidatePresent=true;
+      if(!s.isFile()||s.isSymbolicLink())fail('DCE_PROFILE_UNVERIFIED');
+      const {createWindowsPrivateDirectoryAdapter}=await import('./network-state-acl.mjs');
+      const verify=createWindowsPrivateDirectoryAdapter({appFolder:'CodasWindowsNetworkPreview',batchRead:true});
+      await verify(candidateDir,{create:false});
+      const candidateProfile=JSON.parse(await readFile(candidateFile,'utf8'));
+      candidateMode=candidateProfile.mode==='local-router';
+      if(candidateMode){
+        if(!config||authorizationMode!=='session-v1')fail('DCE_LOCAL_CONSENT_REQUIRED');
+        if(stopping)return;
+        const {startDceDesktopCandidate}=await import('./network-router/src/dce-desktop-candidate.js');
+        coreCandidate=await startDceDesktopCandidate({directory:candidateDir,verifyPrivateDirectory:verify,localRouter:{label:os.hostname(),roots,backendPort:BACKEND_PORT,hasConsent:()=>active&&!stopping,checkBackend:async()=>{await backend.check();return !stopping;}}});
+        if(!coreCandidate)fail('DCE_PROFILE_UNVERIFIED');
+        if(stopping){await coreCandidate.stop();return;}
+        const publish=()=>send({type:'coreCandidate',value:coreCandidate.status()});
+        publish();corePoll=setInterval(publish,1000);
+        state('reconnecting');
+        // Remain alive and keep the already authorized backend owned by this
+        // worker even while the original coordinator is offline.
+        await new Promise(resolve=>{const timer=setInterval(()=>{if(stopping){clearInterval(timer);resolve();}},250);});
+        return;
+      }
+    } catch(e){if(e.code!=='ENOENT'||candidatePresent)throw e;}
     if(!config) {
       const code=typeof message.pairing==='string'?message.pairing.trim():'';
       if(code.length<16) fail('PAIRING_REQUIRED');

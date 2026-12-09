@@ -5,12 +5,12 @@ import { acquireDceNativeGuard } from './dce-native-guard.js';
 // Explicit local Router dispatch adapter. Existing backend OAuth and workspace
 // checks still apply. No public tunnel, legacy membership migration, or remote
 // task execution is provisioned by this module.
-export async function startDceRouterService({identity,supervisor,config,runtime,intervalMs=1000}={}) {
+export async function startDceRouterService({identity,supervisor,config,runtime,intervalMs=1000,checkBackend=async()=>true}={}) {
   if (!runtime || config?.listenHost !== '127.0.0.1' ||
       config?.backendHost !== '127.0.0.1' || !Number.isInteger(config.listenPort) ||
       config.listenPort < 0 || config.listenPort > 65535 ||
       config.membershipOnly || runtime.privateState?.network ||
-      runtime.privateState?.witnessRequired || config.dceRequestGuard) {
+      runtime.privateState?.witnessRequired || config.dceRequestGuard || typeof checkBackend!=='function') {
     throw Error('Explicit isolated local Router configuration required');
   }
   let host,closed=false,stopping;
@@ -18,7 +18,7 @@ export async function startDceRouterService({identity,supervisor,config,runtime,
   const fence=()=>{ for(const socket of sockets) socket.destroy(); };
   const server=createRouterServer({...config,dceRequestGuard:async()=>{
     if(closed||!host)return false;
-    try{return await host.authorizeRequest()===true&&!closed;}catch{return false;}
+    try{if(await checkBackend()!==true||closed)return false;return await host.authorizeRequest()===true&&!closed;}catch{return false;}
   }},runtime);
   server.on('connection',s=>{sockets.add(s);s.once('close',()=>sockets.delete(s));});
   try {
