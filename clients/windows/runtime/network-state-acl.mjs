@@ -52,8 +52,15 @@ export function createWindowsPrivateDirectoryAdapter({
   const system32 = path.join(systemRoot,"System32");
   const powershell = path.join(system32,"WindowsPowerShell","v1.0","powershell.exe");
   const invoke = async (program,args,extra={}) => {
-    const {stdout} = await exec(program,args,{windowsHide:true,timeout:8000,maxBuffer:64*1024,
-      env:{...environment,...extra}});
+    const env={...environment,...extra};
+    // PowerShell 7 hosts can export incompatible module paths to Windows
+    // PowerShell 5.1. Use only the selected system executable's own modules,
+    // not user or CI module paths. Keep all ACL checks and fail closed.
+    if(program===powershell){
+      for(const key of Object.keys(env))if(key.toLowerCase()==="psmodulepath")delete env[key];
+      env.PSModulePath=path.join(path.dirname(powershell),"Modules");
+    }
+    const {stdout} = await exec(program,args,{windowsHide:true,timeout:8000,maxBuffer:64*1024,env});
     return stdout.trim();
   };
   const inspect = (file,command) => invoke(powershell,[

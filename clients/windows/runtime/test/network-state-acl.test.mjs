@@ -26,6 +26,9 @@ test("native Windows ACL creation and verification refuses untrusted access with
   const root=await mkdtemp(path.join(process.cwd(),"codas-acl-fixture-"));
   t.after(()=>rm(root,{recursive:true,force:true}));
   const environment={...process.env,LOCALAPPDATA:root};
+  // Reproduce a foreign PowerShell host inheriting incompatible modules.
+  for(const key of Object.keys(environment))if(key.toLowerCase()==="psmodulepath")delete environment[key];
+  environment.PSModulePath=path.join(root,"foreign-powershell-modules");
   const adapter=createWindowsPrivateDirectoryAdapter({environment,appFolder:"CodasWindowsNetworkPreview"});
   const target=path.join(root,"CodasWindowsNetworkPreview","network-v2");
   await adapter(target,{create:true});
