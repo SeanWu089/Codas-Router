@@ -240,7 +240,7 @@ real deployment identities and addresses in accordance with `SECURITY.md`.
 ## Trusted Personal Network refactor — current stage
 
 - [x] Establish isolated pre-DCE source baseline; keep abandoned experimental history for recovery.
-- [ ] Develop and test a read-only role projection model using synthetic member and lease snapshots. No production authority or remote execution is granted by this model.
+- [x] Develop and test a read-only role projection model using synthetic member and lease snapshots. Five focused tests and 110 full-suite tests passed. No production authority or remote execution is granted by this model.
 - [ ] Reconcile independently accepted platform, device-management and display fixes, with regression coverage.
 - [ ] Establish a supported, reviewed production authorization and ingress migration before enabling any new execution path.
 - [ ] Acceptance: Mac offline, WPC exclusively serves authorized requests, Mac rejoin does not preempt, and Android remains an observer.
