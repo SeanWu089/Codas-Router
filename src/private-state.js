@@ -31,6 +31,7 @@ export function defaultStateDir() {
 export class RouterPrivateState {
   #filePath;
   #state = null;
+  #writeChain = Promise.resolve();
 
   constructor({ stateDir = defaultStateDir() } = {}) {
     this.#filePath = path.join(stateDir, "router.json");
@@ -106,7 +107,7 @@ export class RouterPrivateState {
 
   listAgents() {
     if (!this.#state) throw new Error("RouterPrivateState.init() must be called first");
-    return Object.entries(this.#state.agents).map(([id, record]) => ({
+    return Object.entries(this.#state.agents).filter(([, record]) => !record.revokedAt).map(([id, record]) => ({
       id,
       ...structuredClone(record),
       tokenHash: undefined
@@ -116,7 +117,7 @@ export class RouterPrivateState {
   getAgent(id) {
     if (!this.#state) throw new Error("RouterPrivateState.init() must be called first");
     const record = this.#state.agents[safeString(id, "device id")];
-    if (!record) return null;
+    if (!record || record.revokedAt) return null;
     return {
       id,
       ...structuredClone(record),
@@ -136,7 +137,7 @@ export class RouterPrivateState {
     if (!this.#state || typeof token !== "string" || token === "") return null;
     const tokenHash = hashSecret(token);
     for (const [id, record] of Object.entries(this.#state.agents)) {
-      if (equalSecretHashes(record.tokenHash, tokenHash)) {
+      if (!record.revokedAt && typeof record.tokenHash === "string" && equalSecretHashes(record.tokenHash, tokenHash)) {
         return {
           id,
           ...structuredClone(record),
@@ -145,6 +146,27 @@ export class RouterPrivateState {
       }
     }
     return null;
+  }
+
+  revokedAgentIds() {
+    return Object.entries(this.#state.agents).filter(([, record]) => record.revokedAt).map(([id]) => id);
+  }
+
+  isAgentRevoked(id) {
+    return Object.hasOwn(this.#state.agents, id) && Boolean(this.#state.agents[id].revokedAt);
+  }
+
+  async revokeAgent(id) {
+    const key = safeString(id, "device id");
+    if (!Object.hasOwn(this.#state.agents, key)) return false;
+    const record = this.#state.agents[key];
+    // Rotate to an unrecoverable random hash, rather than deleting the field:
+    // an older Router can still read this record during guarded rollback, but
+    // the old Agent credential remains permanently invalid.
+    record.tokenHash = hashSecret(randomSecret());
+    record.revokedAt ||= Date.now();
+    await this.#persist();
+    return true;
   }
 
   async enrollAgent(metadata) {
@@ -168,10 +190,13 @@ export class RouterPrivateState {
   }
 
   async #persist() {
-    await mkdir(path.dirname(this.#filePath), { recursive: true });
-    const temp = `${this.#filePath}.${process.pid}.tmp`;
-    await writeFile(temp, `${JSON.stringify(this.#state, null, 2)}\n`, { mode: 0o600 });
-    await rename(temp, this.#filePath);
+    const data = JSON.stringify(this.#state, null, 2) + "\n";
+    this.#writeChain = this.#writeChain.catch(() => {}).then(async () => {
+      await mkdir(path.dirname(this.#filePath), { recursive: true });
+      const temp = this.#filePath + "." + process.pid + ".tmp";
+      await writeFile(temp, data, { mode: 0o600 });
+      await rename(temp, this.#filePath);
+    });
+    return this.#writeChain;
   }
 }
-

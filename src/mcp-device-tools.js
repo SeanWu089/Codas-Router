@@ -31,7 +31,7 @@ export function addRouterTools(message) {
 }
 
 export function deviceSnapshot(runtime, localBackendReachable) {
-  const devices = runtime.catalog.list().map((entry) => {
+  const devices = runtime.catalog.list().filter(entry => !runtime.privateState?.isAgentRevoked?.(entry.id)).map((entry) => {
     const routing = runtime.devices.get(entry.id);
     const local = entry.id === runtime.localDeviceId;
     const peer = runtime.peerMesh?.peers.has(entry.id);

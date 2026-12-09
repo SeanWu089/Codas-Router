@@ -8,6 +8,7 @@ import { RoutingPolicy } from "./routing-policy.js";
 import { WorkspaceBindingStore } from "./workspace-bindings.js";
 import { PeerMesh } from "./peer-mesh.js";
 import { createRouterPeerOAuth } from "./router-peer-oauth.js";
+import { localHardwareFormFactor } from "./core-device-info.js";
 
 export async function createRouterRuntime(config, {
   clock = () => Date.now(),
@@ -59,6 +60,7 @@ export async function createRouterRuntime(config, {
 
   const runtime = {
     stateDir,
+    localFormFactor: await localHardwareFormFactor(),
     privateState,
     catalog,
     devices,
@@ -68,6 +70,11 @@ export async function createRouterRuntime(config, {
     localDeviceId: config.localDeviceId || "local",
     peerOAuth: await createRouterPeerOAuth(config, stateDir)
   };
+  // Finish fail-closed revocation recovery before accepting any new requests.
+  for (const id of privateState.revokedAgentIds()) {
+    runtime.agentHub.revokeDevice(id);
+    await bindings.revokeDevice(id);
+  }
   runtime.peerMesh = await PeerMesh.load(runtime, config);
   for (const peer of runtime.peerMesh.peers.values()) {
     await catalog.observe({

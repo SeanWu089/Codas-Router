@@ -12,6 +12,7 @@ import {
 } from "./mcp-routing.js";
 import { createRouterRuntime } from "./runtime.js";
 import { addRouterTools, deviceSnapshot } from "./mcp-device-tools.js";
+import { coreDeviceInfo } from "./core-device-info.js";
 import { peerConnectivity } from "./peer-diagnostics.js";
 import { AGENT_SSE_PRESENCE_TTL_MS } from "./agent-timing.js";
 
@@ -286,6 +287,13 @@ async function handlePeerRoute(req, res, config, runtime) {
   return true;
 }
 
+function removableAgent(runtime, id) {
+  return id !== runtime.localDeviceId && !runtime.peerMesh?.peers.has(id) &&
+    runtime.catalog.get(id)?.kind === "agent" && Boolean(runtime.privateState.getAgent(id));
+}
+
+function mutationSet(runtime) { return runtime.agentMutations ||= new Set(); }
+
 async function handleDeviceRoute(req, res, config, runtime) {
   if (!runtime || !req.url?.startsWith("/_codassol/devices")) return false;
   if (!runtime.privateState.verifyAdminToken(bearerToken(req))) {
@@ -294,7 +302,7 @@ async function handleDeviceRoute(req, res, config, runtime) {
   }
   if (req.url === "/_codassol/devices" && req.method === "GET") {
     const localBackend = await probeBackend(config);
-    const devices = runtime.catalog.list().map((entry) => {
+    const devices = runtime.catalog.list().filter(entry => !runtime.privateState.isAgentRevoked(entry.id)).map((entry) => {
       const routing = runtime.devices.get(entry.id);
       const local = entry.id === runtime.localDeviceId;
       const peer = runtime.peerMesh?.peers.has(entry.id);
@@ -312,6 +320,7 @@ async function handleDeviceRoute(req, res, config, runtime) {
         platform: entry.platform,
         kind: entry.kind,
         isThisDevice: local,
+        canRemove: removableAgent(runtime, entry.id),
         status,
         online: status === "online",
         // Agent heartbeat only proves control-plane reachability. The legacy
@@ -331,6 +340,32 @@ async function handleDeviceRoute(req, res, config, runtime) {
     devices.sort((a, b) => Number(b.isThisDevice) - Number(a.isThisDevice) ||
       a.name.localeCompare(b.name, "en"));
     sendJson(res, 200, { version: 1, localDeviceId: runtime.localDeviceId, devices });
+    return true;
+  }
+
+  if (req.url.startsWith("/_codassol/devices/") && req.method === "DELETE") {
+    const suffix = req.url.slice("/_codassol/devices/".length);
+    if (!suffix || /[/?#]/.test(suffix)) {
+      sendJson(res, 400, { error: "invalid_device_id" }); return true;
+    }
+    const id = decodeURIComponent(suffix);
+    if (!removableAgent(runtime, id)) {
+      sendJson(res, 409, { error: "device_removal_unsupported" }); return true;
+    }
+    const mutations = mutationSet(runtime);
+    if (mutations.has(id)) {
+      sendJson(res, 409, { error: "device_mutation_in_progress" }); return true;
+    }
+    mutations.add(id);
+    try {
+      runtime.agentHub.revokeDevice(id);
+      runtime.devices.unregister(id);
+      await Promise.all([
+        runtime.privateState.revokeAgent(id),
+        runtime.bindings.revokeDevice(id)
+      ]);
+      sendJson(res, 200, { ok: true, revoked: true, id });
+    } finally { mutations.delete(id); }
     return true;
   }
 
@@ -409,16 +444,28 @@ async function handleAgentRoute(req, res, runtime) {
       return true;
     }
     const body = await readJsonBody(req);
+    if (typeof body.id !== "string" || !body.id.trim() || body.id !== body.id.trim() ||
+        body.id.length > 128 || ["__proto__", "constructor", "prototype"].includes(body.id)) {
+      sendJson(res, 400, { error: "invalid_device_id" }); return true;
+    }
     const knownDevice = runtime.catalog.get(body.id);
     const sameRouterInstallation = knownDevice?.kind === "router" &&
       typeof knownDevice.installationId === "string" &&
       body.installationId === knownDevice.installationId;
     if (body.id === runtime.localDeviceId || runtime.peerMesh?.peers.has(body.id) ||
         (knownDevice?.kind === "router" && !sameRouterInstallation) ||
-        (knownDevice && !runtime.privateState.getAgent(body.id) && !sameRouterInstallation)) {
+        (knownDevice && !runtime.privateState.getAgent(body.id) &&
+          !(knownDevice.kind === "agent" && runtime.privateState.isAgentRevoked(body.id) &&
+            knownDevice.platform === body.platform) && !sameRouterInstallation)) {
       sendJson(res, 409, { error: "device_id_reserved_by_router_node" });
       return true;
     }
+    const mutations = mutationSet(runtime);
+    if (mutations.has(body.id)) {
+      sendJson(res, 409, { error: "device_mutation_in_progress" }); return true;
+    }
+    mutations.add(body.id);
+    try {
     const enrolled = await runtime.privateState.enrollAgent(body);
     await runtime.catalog.observe({
       id: enrolled.agent.id,
@@ -435,12 +482,15 @@ async function handleAgentRoute(req, res, runtime) {
       roots: enrolled.agent.roots,
       capabilities: enrolled.agent.capabilities
     });
+    runtime.agentHub.allowDevice(enrolled.agent.id);
+    runtime.bindings.allowDevice(enrolled.agent.id);
     sendJson(res, 201, {
       ok: true,
       deviceId: enrolled.agent.id,
       agentToken: enrolled.token,
       heartbeatIntervalMs: 10_000
     });
+    } finally { mutations.delete(body.id); }
     return true;
   }
 
@@ -454,8 +504,25 @@ async function handleAgentRoute(req, res, runtime) {
     return true;
   }
 
+  // Existing authenticated display-only protocol. This legacy view is not a
+  // lease, election decision or production authorization for a new Core.
+  if (req.url === "/_codassol/agent/network-view" && req.method === "GET") {
+    const snapshot = deviceSnapshot(runtime, runtime.devices.get(runtime.localDeviceId)?.online === true);
+    const devices = snapshot.devices.map(d => ({id:d.id,name:d.name,platform:d.platform,
+      formFactor:d.id === runtime.localDeviceId ? coreDeviceInfo(runtime).formFactor : ['android','ios'].includes(d.platform) ? 'phone' : 'unknown',
+      presence:d.status === 'online' ? 'online' : d.status === 'offline' ? 'offline' : 'unknown',
+      eligible:d.id === runtime.localDeviceId}));
+    if (!devices.some(d=>d.id===identity.id) || !devices.some(d=>d.id===runtime.localDeviceId)) {
+      sendJson(res,409,{error:'network_view_unavailable'});return true;
+    }
+    res.setHeader('Cache-Control','no-store');
+    sendJson(res,200,{version:1,localId:identity.id,coreId:runtime.localDeviceId,epoch:0,pending:false,devices});
+    return true;
+  }
+
   if (req.url === "/_codassol/agent/heartbeat" && req.method === "POST") {
     const body = await readJsonBody(req);
+    if (!agentIdentity(runtime, req)) { sendJson(res, 401, { error: "invalid_agent_token" }); return true; }
     if (body.streamId !== undefined && !runtime.agentHub.renewStream(identity.id, body.streamId)) {
       sendJson(res, 409, { error: "stream_lease_expired" });
       return true;
@@ -500,6 +567,7 @@ async function handleAgentRoute(req, res, runtime) {
     });
     res.flushHeaders();
     sendEvent("ready", { deviceId: identity.id, protocol: 1, serverTime: Date.now(),
+      coreDevice: coreDeviceInfo(runtime),
       ...(leased ? { streamId: unsubscribe.streamId, leaseMs, heartbeatIntervalMs: 20_000 } : {}) });
     const keepalive = setInterval(() => {
       if (leased && runtime.agentHub.expireStream(identity.id)) return;
@@ -543,6 +611,7 @@ async function handleAgentRoute(req, res, runtime) {
       sendJson(res, 409, { error: "agent_consumer_active" });
       return true;
     }
+    if (!agentIdentity(runtime, req)) { sendJson(res, 401, { error: "invalid_agent_token" }); return true; }
     sendJson(res, 200, { ok: true, job });
     return true;
   }
@@ -550,6 +619,7 @@ async function handleAgentRoute(req, res, runtime) {
   if (req.url === "/_codassol/agent/result" && req.method === "POST") {
     ensureRegisteredDevice(runtime, identity);
     const body = await readJsonBody(req);
+    if (!agentIdentity(runtime, req)) { sendJson(res, 401, { error: "invalid_agent_token" }); return true; }
     const accepted = body.ok
       ? runtime.agentHub.complete(identity.id, body.jobId, body.result)
       : runtime.agentHub.fail(identity.id, body.jobId, body.error);

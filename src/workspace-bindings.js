@@ -25,6 +25,8 @@ export class WorkspaceBindingStore {
   #filePath;
   #clock;
   #bindings = new Map();
+  #revoked = new Set();
+  #writeChain = Promise.resolve();
   #loaded = false;
 
   constructor({ filePath = null, clock = () => Date.now() } = {}) {
@@ -72,6 +74,7 @@ export class WorkspaceBindingStore {
     await this.load();
     const normalizedWorkspaceId = requireNonEmptyString(workspaceId, "workspaceId");
     const normalizedDeviceId = requireNonEmptyString(deviceId, "deviceId");
+    if (this.#revoked.has(normalizedDeviceId)) throw new Error("Device revoked");
     const existing = this.#bindings.get(normalizedWorkspaceId);
     if (existing && existing.deviceId !== normalizedDeviceId) {
       throw new WorkspaceBindingConflictError(
@@ -94,6 +97,17 @@ export class WorkspaceBindingStore {
     return structuredClone(next);
   }
 
+  async revokeDevice(deviceId) {
+    this.#revoked.add(deviceId);
+    await this.load();
+    for (const [id, binding] of this.#bindings) {
+      if (binding.deviceId === deviceId) this.#bindings.delete(id);
+    }
+    await this.#persist();
+  }
+
+  allowDevice(deviceId) { this.#revoked.delete(deviceId); }
+
   async delete(workspaceId) {
     await this.load();
     const deleted = this.#bindings.delete(requireNonEmptyString(workspaceId, "workspaceId"));
@@ -103,14 +117,13 @@ export class WorkspaceBindingStore {
 
   async #persist() {
     if (!this.#filePath) return;
-    await mkdir(path.dirname(this.#filePath), { recursive: true });
-    const payload = JSON.stringify({
-      version: 1,
-      bindings: this.list()
-    }, null, 2);
-    const tempPath = `${this.#filePath}.${process.pid}.tmp`;
-    await writeFile(tempPath, `${payload}\n`, { mode: 0o600 });
-    await rename(tempPath, this.#filePath);
+    const payload = JSON.stringify({ version: 1, bindings: this.list() }, null, 2);
+    this.#writeChain = this.#writeChain.catch(() => {}).then(async () => {
+      await mkdir(path.dirname(this.#filePath), { recursive: true });
+      const tempPath = this.#filePath + "." + process.pid + ".tmp";
+      await writeFile(tempPath, payload + "\n", { mode: 0o600 });
+      await rename(tempPath, this.#filePath);
+    });
+    return this.#writeChain;
   }
 }
-
