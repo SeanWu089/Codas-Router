@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import { mkdtemp, mkdir, rm, writeFile, readFile } from "node:fs/promises";
 import { execFileSync } from "node:child_process";
 import path from "node:path";
-import { verifyPrivateDescriptor, createWindowsPrivateDirectoryAdapter } from "../network-state-acl.mjs";
+import { verifyPrivateDescriptor, verifyNativeDescriptor, createWindowsPrivateDirectoryAdapter } from "../network-state-acl.mjs";
 
 const sid="S-1-5-21-100-200-300-1001";
 test("ACL descriptor requires exact owner, private protected root and inherited full access",()=>{
@@ -48,4 +48,13 @@ test("native Windows ACL creation and verification refuses untrusted access with
   await assert.rejects(adapter(target,{create:true}),/PRIVATE_STATE_ACL_REQUIRED/);
   assert.equal(await readFile(file,"utf8"),"{}");
   await assert.rejects(adapter(root,{create:true}),/PRIVATE_STATE_ACL_REQUIRED/);
+});
+
+test('native descriptor uses numeric SIDs and refuses nonprivate or unknown ACEs',()=>{
+  const ace={kind:'CommonAce',callback:false,qualifier:0,sid,flags:3,mask:0x1f01ff};
+  const descriptor={owner:'S-1-5-32-544',control:4100,aces:[ace,{...ace,sid:'S-1-5-18'}]};
+  assert.throws(()=>verifyNativeDescriptor(descriptor,sid,{root:true}));
+  const options={root:true,elevatedAdministrator:true};
+  assert.equal(verifyNativeDescriptor(descriptor,sid,options),true);
+  for(const bad of [{...descriptor,control:4},{...descriptor,owner:'S-1-5-21-1-2-3-4'},...['callback','qualifier','sid','flags','mask','kind'].map((k,i)=>({...descriptor,aces:[{...ace,[k]:[true,1,'S-1-5-32-545',32,1,'ObjectAce'][i]}]}))])assert.throws(()=>verifyNativeDescriptor(bad,sid,options));
 });

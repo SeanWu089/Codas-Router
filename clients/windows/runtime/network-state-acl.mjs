@@ -38,6 +38,27 @@ export function verifyPrivateDescriptor(sddl, sid, { root = false, elevatedAdmin
   return true;
 }
 
+// Read native ACEs using numeric SIDs rather than SDDL aliases (e.g. LA on
+// an elevated local Administrator). Preserve the same owner/DACL/ACE gates.
+export function verifyNativeDescriptor(value, sid, {root=false,elevatedAdministrator=false}={}) {
+  if (!SID.test(sid) || !value || !Number.isInteger(value.control) || !(value.control & 4) ||
+      (root && !(value.control & 4096)) || !Array.isArray(value.aces) || !value.aces.length ||
+      !(value.owner===sid || (elevatedAdministrator && value.owner==='S-1-5-32-544'))) reject();
+  const trusted=new Set([sid,'S-1-5-18','S-1-5-32-544']);
+  let full=false,inheritable=false;
+  for(const a of value.aces){
+    if(a?.kind!=='CommonAce'||a.callback!==false||a.qualifier!==0||!trusted.has(a.sid)||
+       !Number.isInteger(a.flags)||a.flags<0||(a.flags&~31)!==0||
+       !Number.isInteger(a.mask)||a.mask===0||a.mask < -2147483648||a.mask>2147483647)reject();
+    if(a.sid===sid&&(a.mask>>>0)===0x1f01ff&&!(a.flags&8)){
+      full=true;if((a.flags&3)===3&&!(a.flags&16))inheritable=true;
+    }
+  }
+  if(!full||(root&&!inheritable))reject();
+  return true;
+}
+const nativeDescriptor = "$raw=[Security.AccessControl.RawSecurityDescriptor]::new((Get-Acl -LiteralPath $p).GetSecurityDescriptorBinaryForm(),0); $desc=[PSCustomObject]@{owner=$raw.Owner.Value;control=[int]$raw.ControlFlags;aces=@($raw.DiscretionaryAcl | ForEach-Object { [PSCustomObject]@{kind=$_.GetType().Name;callback=$_.IsCallback;qualifier=[int]$_.AceQualifier;sid=$_.SecurityIdentifier.Value;flags=[int]$_.AceFlags;mask=$_.AccessMask} })}";
+
 export function createWindowsPrivateDirectoryAdapter({
   environment = process.env, platform = process.platform, exec = run, appFolder = "CodasWindowsAgent",
   batchRead = false
@@ -89,10 +110,10 @@ export function createWindowsPrivateDirectoryAdapter({
     const items=[{file:base,directory:true,acl:false},{file:parent,directory:true,acl:false},
       {file:stateDir,directory:true,acl:true,root:true},...entries.map(entry=>({file:path.join(stateDir,entry.name),directory:false,acl:true}))];
     for(const item of items){const stat=await lstat(item.file);if(stat.isSymbolicLink()||(item.directory?!stat.isDirectory():!stat.isFile())||!equal(await realpath(item.file),item.file))reject();}
-    const command="$ErrorActionPreference='Stop'; $items=ConvertFrom-Json -InputObject $env:CODAS_ACL_BATCH; $results=@($items | ForEach-Object { $p=$_.file; $i=Get-Item -LiteralPath $p -Force; $s=if($_.acl){(Get-Acl -LiteralPath $p).Sddl}else{''}; [PSCustomObject]@{file=$p;attributes=[int]$i.Attributes;sddl=$s} }); ConvertTo-Json -InputObject $results -Compress";
+    const command="$ErrorActionPreference='Stop'; $items=ConvertFrom-Json -InputObject $env:CODAS_ACL_BATCH; $results=@($items | ForEach-Object { $p=$_.file; $i=Get-Item -LiteralPath $p -Force; $desc=$null; if($_.acl){"+nativeDescriptor+"}; [PSCustomObject]@{file=$p;attributes=[int]$i.Attributes;descriptor=$desc} }); ConvertTo-Json -InputObject $results -Depth 6 -Compress";
     let results;try{results=JSON.parse(await invoke(powershell,["-NoLogo","-NoProfile","-NonInteractive","-Command",command],{CODAS_ACL_BATCH:JSON.stringify(items)}));}catch{reject();}
     if(!Array.isArray(results)||results.length!==items.length)reject();
-    for(let i=0;i<items.length;i++){const item=items[i],result=results[i];if(result?.file!==item.file||!Number.isInteger(result.attributes)||(result.attributes&1024))reject();if(item.acl)verifyPrivateDescriptor(result.sddl,sid,{root:item.root===true,elevatedAdministrator});}
+    for(let i=0;i<items.length;i++){const item=items[i],result=results[i];if(result?.file!==item.file||!Number.isInteger(result.attributes)||(result.attributes&1024))reject();if(item.acl)verifyNativeDescriptor(result.descriptor,sid,{root:item.root===true,elevatedAdministrator});}
   };
   return async (dir,{create}) => {
     if (!equal(dir,stateDir)) reject();
@@ -118,8 +139,9 @@ export function createWindowsPrivateDirectoryAdapter({
       await invoke(icacls,[stateDir,"/inheritance:r"]);
     }
     const verify = async (file,root) => {
-      const sddl = await inspect(file,"Get-Acl -LiteralPath $env:CODAS_ACL_QUERY | Select-Object -ExpandProperty Sddl");
-      verifyPrivateDescriptor(sddl,sid,{root,elevatedAdministrator});
+      let descriptor;
+      try{descriptor=JSON.parse(await inspect(file,"$ErrorActionPreference='Stop'; $p=$env:CODAS_ACL_QUERY; "+nativeDescriptor+"; ConvertTo-Json -InputObject $desc -Depth 5 -Compress"));}catch{reject();}
+      verifyNativeDescriptor(descriptor,sid,{root,elevatedAdministrator});
     };
     await verify(stateDir,true);
     const entries=await readdir(stateDir,{withFileTypes:true});
