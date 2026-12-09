@@ -48,16 +48,28 @@ struct DevicePanelClientTest {
          "isThisDevice":false,"status":"online","online":true,
          "backendReachable":true,"lastSeenAt":1700000000000}
         """)
-        precondition(oldAgent.displayTitle == "Agent online")
+        precondition(oldAgent.displayTitle == "Online")
         precondition(oldAgent.displaySeverity == .connected)
         precondition(oldAgent.backendTitle == "Unverified (heartbeat only)")
         precondition(oldAgent.executionTitle == "Not verified")
+        precondition(oldAgent.canRemove == nil)
+        let removable = device("""
+        {"id":"fixture-agent","name":"Fixture","platform":"win32","kind":"agent",
+         "isThisDevice":false,"status":"offline","online":false,"canRemove":true}
+        """)
+        precondition(removable.canRemove == true && removable.presenceTitle == "Offline")
+        try await api.remove(id: removable.id)
+        do {
+            try await api.remove(id: "win-id")
+            fatalError("Unsupported peer removal must fail")
+        } catch {}
+        print("PASS: authenticated DELETE contract and refusal of unsupported peers")
         let newAgent = device("""
         {"id":"agent-v1","name":"Wins","platform":"win32","kind":"agent",
          "isThisDevice":false,"status":"online","online":true,
          "backendReachable":null,"executionVerified":null}
         """)
-        precondition(newAgent.displayTitle == "Agent online")
+        precondition(newAgent.displayTitle == "Online")
         precondition(newAgent.displaySeverity == .connected)
         let remotePeer = device("""
         {"id":"peer-win","name":"Peer","platform":"win32","kind":"router",

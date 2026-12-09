@@ -1,6 +1,7 @@
 import AppKit
 import Foundation
 import SwiftUI
+import UniformTypeIdentifiers
 
 @MainActor
 final class DevicePanelModel: ObservableObject {
@@ -21,6 +22,10 @@ final class DevicePanelModel: ObservableObject {
     @Published private(set) var router = RouterHealth(connected: false, backendReachable: false)
     @Published private(set) var devspaceManaged = false
     @Published var showingRequests = false
+    @Published var showingDirectories = false
+    @Published var showingTechnicalDetails = false
+    @Published var showingRename = false
+    let workspaceDirectories: WorkspaceDirectoryModel
     @Published var panelVisible = false
     @Published var showingEnrollment = false
     @Published private(set) var enrollmentCode: String?
@@ -48,13 +53,23 @@ final class DevicePanelModel: ObservableObject {
     @Published var busy = false
     @Published var loading = false
     @Published var confirmStop = false
+    @Published var confirmRemove = false
+    @Published private(set) var deviceOrder: [String] = []
+    var draggedDeviceID: String?
+    private var removingDevice = false
+    private let orderDefaults: UserDefaults
+    private static let orderKey = "codas.deviceDisplayOrder.v1"
 
     private let client: DeviceDirectoryClient
     private let manager = DevSpaceManager()
     var onStatusChange: ((PanelConnectionStatus) -> Void)?
 
-    init(client: DeviceDirectoryClient = DeviceDirectoryClient()) {
+    init(client: DeviceDirectoryClient = DeviceDirectoryClient(), workspaceDirectories: WorkspaceDirectoryModel? = nil,
+         orderDefaults: UserDefaults = .standard) {
         self.client = client
+        self.orderDefaults = orderDefaults
+        self.deviceOrder = orderDefaults.stringArray(forKey: Self.orderKey) ?? []
+        self.workspaceDirectories = workspaceDirectories ?? WorkspaceDirectoryModel()
         devices = client.cachedDirectory()
     }
 
@@ -78,7 +93,50 @@ final class DevicePanelModel: ObservableObject {
         PanelConnectionStatus.resolve(([local] + others).map(\.displaySeverity))
     }
 
-    var others: [DeviceInfo] { devices.filter { !$0.isThisDevice } }
+    var others: [DeviceInfo] {
+        let remote = devices.filter { !$0.isThisDevice }
+        var rank: [String: Int] = [:]
+        for (index, id) in deviceOrder.enumerated() where rank[id] == nil { rank[id] = index }
+        return remote.enumerated().sorted { a, b in
+            let left = rank[a.element.id] ?? Int.max
+            let right = rank[b.element.id] ?? Int.max
+            return left == right ? a.offset < b.offset : left < right
+        }.map { $0.element }
+    }
+
+    func moveDevice(_ id: String, to target: String) {
+        var order = others.map(\.id)
+        guard id != target, let from = order.firstIndex(of: id),
+              let to = order.firstIndex(of: target) else { return }
+        order.remove(at: from)
+        order.insert(id, at: to)
+        deviceOrder = order
+        orderDefaults.set(order, forKey: Self.orderKey)
+        updateIcon()
+    }
+
+    func removeSelectedDevice(id: String) async {
+        guard !busy, !loading, canRenameDevices, localHealthIsFresh, router.connected,
+              let device = selected, device.id == id, !device.isThisDevice, device.canRemove == true else {
+            actionMessage = "Device status is refreshing or removal is unavailable. Please try again."
+            return
+        }
+        busy = true
+        removingDevice = true
+        defer { busy = false; removingDevice = false }
+        do {
+            try await client.remove(id: id)
+            devices.removeAll { $0.id == id }
+            deviceOrder.removeAll { $0 == id }
+            orderDefaults.set(deviceOrder, forKey: Self.orderKey)
+            selectedDeviceID = nil
+            updateIcon()
+            removingDevice = false
+            await refresh()
+        } catch {
+            actionMessage = error.localizedDescription
+        }
+    }
     var selected: DeviceInfo? {
         guard let selectedDeviceID else { return nil }
         if selectedDeviceID == local.id { return local }
@@ -87,6 +145,9 @@ final class DevicePanelModel: ObservableObject {
     }
 
     func choose(_ device: DeviceInfo) {
+        showingDirectories = false
+        showingTechnicalDetails = false
+        showingRename = false
         selectedDeviceID = device.id
         renameText = device.name
         actionMessage = ""
@@ -147,7 +208,7 @@ final class DevicePanelModel: ObservableObject {
     }
 
     func refresh() async {
-        guard !loading else { return }
+        guard !loading, !removingDevice else { return }
         loading = true
         defer { loading = false }
         // External checks cannot block or cancel the local device directory.
@@ -199,7 +260,7 @@ final class DevicePanelModel: ObservableObject {
     }
 
     func controlDevSpace(start: Bool) async {
-        guard !busy else { return }
+        guard !busy && !workspaceDirectories.busy else { return }
         busy = true
         actionMessage = start ? "Starting DevSpace…" : "Stopping DevSpace…"
         let result = await Task.detached(priority: .userInitiated) { () -> DevSpaceManager.CommandResult in
@@ -257,9 +318,10 @@ private struct CodasPeerBadge: View {
     var body: some View {
         Canvas { context, size in
             let scale = min(size.width,size.height)/120
-            for (x,y,r) in CodasPeerArtwork.dots {
+            for (index,dot) in CodasPeerArtwork.dots.enumerated() {
+                let (x,y,r) = dot
                 context.fill(Path(ellipseIn: CGRect(x:(x-r)*scale, y:(y-r)*scale,
-                    width:r*2*scale,height:r*2*scale)),with:.color(codasPaper))
+                    width:r*2*scale,height:r*2*scale)),with:.color(index == CodasPeerArtwork.dots.count-1 ? codasAccent : codasPaper))
             }
         }
         .frame(width:33,height:33)
@@ -312,6 +374,7 @@ private func statusColor(_ severity: DeviceInfo.DisplaySeverity) -> Color {
 struct DevicePanelView: View {
     @ObservedObject var model: DevicePanelModel
     var size = DevicePanelLayout.preferredSize
+    private let deviceDragType = UTType(exportedAs: "com.codas.device-display-order")
 
     private var onlineCount: Int {
         ([model.local] + model.others).filter {
@@ -373,6 +436,7 @@ struct DevicePanelView: View {
     }
 
     private func deviceRow(_ device: DeviceInfo) -> some View {
+        HStack(spacing: 0) {
         Button { model.choose(device) } label: {
             HStack(spacing: 10) {
                 Image(systemName: deviceSymbol(device))
@@ -386,8 +450,8 @@ struct DevicePanelView: View {
                         .foregroundColor(codasMuted).lineLimit(1)
                 }
                 Spacer(minLength: 4)
-                Circle().fill(statusColor(device.displaySeverity)).frame(width: 6, height: 6)
-                Text(device.displayTitle)
+                Circle().fill((device.isDisplayOnline ? Color.green : Color.gray)).frame(width: 6, height: 6)
+                Text(device.presenceTitle).help(device.presenceHelp)
                     .font(.system(size: 10)).foregroundColor(codasMuted).lineLimit(1)
                 Image(systemName: "chevron.right")
                     .font(.system(size: 9, weight: .semibold)).foregroundColor(codasMuted)
@@ -397,6 +461,34 @@ struct DevicePanelView: View {
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
+        }
+    }
+
+    private func reorderableDeviceRow(_ device: DeviceInfo) -> some View {
+        deviceRow(device)
+            .onDrag {
+                model.draggedDeviceID = device.id
+                let provider = NSItemProvider()
+                provider.registerDataRepresentation(forTypeIdentifier: deviceDragType.identifier, visibility: .ownProcess) { completion in
+                    completion(Data(device.id.utf8), nil)
+                    return nil
+                }
+                return provider
+            }
+            .onDrop(of: [deviceDragType], isTargeted: nil) { _ in
+                guard let source = model.draggedDeviceID else { return false }
+                model.draggedDeviceID = nil
+                withAnimation(.easeInOut(duration: 0.18)) { model.moveDevice(source, to: device.id) }
+                return true
+            }
+            .accessibilityAction(named: Text("Move up")) {
+                let rows = model.others
+                if let i = rows.firstIndex(where: { $0.id == device.id }), i > 0 { model.moveDevice(device.id, to: rows[i-1].id) }
+            }
+            .accessibilityAction(named: Text("Move down")) {
+                let rows = model.others
+                if let i = rows.firstIndex(where: { $0.id == device.id }), i + 1 < rows.count { model.moveDevice(device.id, to: rows[i+1].id) }
+            }
     }
 
     private func surface<Content: View>(@ViewBuilder content: () -> Content) -> some View {
@@ -445,13 +537,13 @@ struct DevicePanelView: View {
                     } else {
                         ForEach(model.others) { device in
                             if device.id != model.others.first?.id { Divider().padding(.horizontal,10) }
-                            deviceRow(device)
+                            reorderableDeviceRow(device)
                         }
                     }
                 }
             }
-            if model.others.count > 5 {
-                Text("Menu bar shows the first 5 devices · hover for dot order")
+            if model.others.count > 4 {
+                Text("Menu bar shows the first 4 devices · hover for dot order")
                     .font(.system(size: 10)).foregroundColor(codasMuted).padding(.top,6)
             }
             if !model.directoryMessage.isEmpty { directoryNotice }
@@ -531,7 +623,7 @@ struct DevicePanelView: View {
             if !model.enrollmentError.isEmpty {
                 Text(model.enrollmentError).font(.system(size:11)).foregroundColor(codasMuted)
             }
-            Text("This is the existing private enrollment credential, not a new or single-use code. Keep it private. Secure device removal and identity-preserving re-enrollment require Router support.")
+            Text("This is the existing private enrollment credential, not a new or single-use code. Keep it private. Only share this credential with a device you trust. Removed devices require fresh pairing.")
                 .font(.system(size:10)).foregroundColor(codasMuted).fixedSize(horizontal:false,vertical:true)
         }.padding(17)
     }
@@ -595,35 +687,60 @@ struct DevicePanelView: View {
     private var detail: some View {
         VStack(alignment: .leading, spacing: 13) {
             if let device = model.selected {
-                HStack(spacing: 10) {
-                    Text(device.name).font(.system(size: 15, weight: .semibold)).lineLimit(1)
-                    Spacer()
-                    Circle().fill(statusColor(device.displaySeverity)).frame(width: 8, height: 8)
-                    Text(device.displayTitle).font(.system(size: 11)).foregroundColor(.secondary)
-                }
-                if model.canRenameDevices && device.id != "__local_preview__" {
-                    VStack(alignment: .leading, spacing: 5) {
-                        Text("DEVICE NAME").font(.system(size: 10, weight: .semibold)).foregroundColor(.secondary)
-                        HStack {
-                            TextField("Device name", text: $model.renameText)
-                                .textFieldStyle(.roundedBorder)
-                                .onSubmit { Task { await model.saveName() } }
-                            Button("Save") { Task { await model.saveName() } }
-                                .disabled(model.busy)
+                surface {
+                    VStack(alignment: .leading, spacing: 12) {
+                        HStack(spacing: 12) {
+                            Image(systemName: deviceSymbol(device)).font(.system(size: 25, weight: .regular))
+                                .frame(width: 52, height: 52)
+                                .background(codasPaper,in:RoundedRectangle(cornerRadius:12))
+                            VStack(alignment: .leading, spacing: 5) {
+                                Text(device.name).font(.system(size: 15, weight: .semibold)).lineLimit(1)
+                                Text(platformTitle(device)).font(.system(size:11)).foregroundColor(codasMuted)
+                            }
+                            Spacer(minLength: 0)
                         }
-                    }
+                        Divider().overlay(codasLine)
+                        HStack(spacing: 6) {
+                            Circle().fill((device.isDisplayOnline ? Color.green : Color.gray)).frame(width:8,height:8)
+                            Text(device.presenceTitle).help(device.presenceHelp).font(.system(size:12,weight:.medium))
+                            Spacer()
+                            if model.canRenameDevices && device.id != "__local_preview__" {
+                                Button { model.showingRename.toggle() } label: {
+                                    Image(systemName:"pencil").font(.system(size:12,weight:.medium)).padding(5)
+                                }.buttonStyle(.plain).help("Rename device").accessibilityLabel("Rename device")
+                            }
+                        }
+                        if model.showingRename && model.canRenameDevices && device.id != "__local_preview__" {
+                            HStack {
+                                TextField("Device name", text: $model.renameText).textFieldStyle(.roundedBorder)
+                                    .onSubmit { Task { await model.saveName() } }
+                                Button("Save") { Task { await model.saveName() } }.disabled(model.busy)
+                            }
+                        }
+                    }.padding(13)
                 }
-                VStack(alignment: .leading, spacing: 6) {
-                    information("Platform", device.platform)
-                    information("Device ID", device.id)
-                    if let identity = device.installationId { information("Installation", identity) }
-                    information("Backend", device.backendTitle)
-                    information("Execution", device.executionTitle)
-                    if let last = device.lastSeenAt {
-                        information("Last seen", Date(timeIntervalSince1970: last / 1000).formatted())
-                    }
-                }.font(.system(size: 11))
+                surface {
+                    VStack(alignment:.leading,spacing:10) {
+                        Text("CONNECTION & EXECUTION").font(.system(size:10,weight:.semibold)).tracking(0.6).foregroundColor(codasMuted)
+                        information("Backend", device.backendTitle)
+                        information("Execution", device.executionTitle)
+                    }.font(.system(size:11)).padding(13)
+                }
                 if device.isThisDevice {
+                    surface {
+                        Button { model.showingDirectories = true } label: {
+                            HStack(spacing:10) {
+                                Image(systemName:"folder").font(.system(size:17)).frame(width:33,height:33)
+                                    .background(codasPaper,in:RoundedRectangle(cornerRadius:8))
+                                VStack(alignment:.leading,spacing:3) {
+                                    Text("Working Directories").font(.system(size:12,weight:.semibold))
+                                    Text("Manage local workspace access").font(.system(size:10)).foregroundColor(codasMuted)
+                                }
+                                Spacer()
+                                Image(systemName:"chevron.right").font(.system(size:10,weight:.semibold)).foregroundColor(codasMuted)
+                            }.padding(11).contentShape(Rectangle())
+                        }.buttonStyle(.plain).accessibilityIdentifier("working-directories-entry")
+                    }
                     Divider()
                     Text("CONNECTION").font(.system(size: 10, weight: .semibold)).foregroundColor(.secondary)
                     connectionRow("Outbound ChatGPT probe", available: model.external?.chatGPT)
@@ -638,8 +755,6 @@ struct DevicePanelView: View {
                         information("Sent", TrafficSnapshot.bytes(usage.sentBytes))
                         Text("Counting since \(Date(timeIntervalSince1970: usage.since / 1000).formatted())")
                             .font(.system(size: 10)).foregroundColor(.secondary)
-                        Text("HTTPS payloads through this Mac, including device traffic. Excludes headers/TLS overhead; not the provider’s billing total.")
-                            .font(.system(size: 10)).foregroundColor(.secondary).fixedSize(horizontal: false, vertical: true)
                     }
                     Divider()
                     HStack {
@@ -658,9 +773,9 @@ struct DevicePanelView: View {
                     }
                     HStack {
                         Button("Start") { Task { await model.controlDevSpace(start: true) } }
-                            .disabled(model.busy || model.devspace.connected)
+                            .disabled(model.busy || model.workspaceDirectories.busy || model.devspace.connected)
                         Button("Stop") { model.confirmStop = true }
-                            .disabled(model.busy || !model.devspace.connected || !model.devspaceManaged)
+                            .disabled(model.busy || model.workspaceDirectories.busy || !model.devspace.connected || !model.devspaceManaged)
                         Spacer()
                         Button("Diagnose") { Task { await model.diagnose() } }
                             .disabled(model.busy)
@@ -674,11 +789,46 @@ struct DevicePanelView: View {
                         Text("This may disconnect Codas MCP until DevSpace is restarted. Router will not be stopped.")
                     }
                 }
+                surface {
+                    DisclosureGroup(isExpanded: $model.showingTechnicalDetails) {
+                        VStack(alignment:.leading,spacing:9) {
+                            information("Platform", device.platform)
+                            information("Device ID", device.id)
+                            if let identity = device.installationId { information("Installation", identity) }
+                            if let last = device.lastSeenAt { information("Last seen", Date(timeIntervalSince1970:last/1000).formatted()) }
+                            if !device.isThisDevice {
+                                if device.canRemove != true {
+                                    Text("Secure removal is unavailable for this device on the current Router.").foregroundColor(codasMuted).fixedSize(horizontal:false,vertical:true)
+                                }
+                            } else {
+                                Text("Usage measures HTTPS payloads, not provider billing or TLS overhead.").foregroundColor(codasMuted).fixedSize(horizontal:false,vertical:true)
+                            }
+                        }.font(.system(size:11)).padding(.top,9)
+                    } label: { Text("Technical information").font(.system(size:12,weight:.medium)) }
+                    .padding(12)
+                }
                 if !device.isThisDevice {
-                    Divider()
-                    Text("Device management").font(.system(size:12,weight:.medium))
-                    Text("Secure removal is not available on the current Router. A device's existing authorization is not revoked by hiding its record.")
-                        .font(.system(size:11)).foregroundColor(codasMuted).fixedSize(horizontal:false,vertical:true)
+                    Button(role: .destructive) { model.confirmRemove = true } label: {
+                        HStack {
+                            Image(systemName: "trash")
+                            Text("Remove device").font(.system(size:12,weight:.semibold))
+                            Spacer()
+                        }.padding(12).frame(maxWidth:.infinity)
+                    }.buttonStyle(.plain).foregroundColor(.red)
+                        .background(Color.red.opacity(0.06), in: RoundedRectangle(cornerRadius:11))
+                        .disabled(device.canRemove != true || model.busy || model.loading || !model.canRenameDevices)
+                        .alert("Remove \(device.name)?", isPresented: $model.confirmRemove) {
+                            Button("Cancel", role: .cancel) {}
+                            Button("Remove device", role: .destructive) {
+                                Task { await model.removeSelectedDevice(id: device.id) }
+                            }
+                        } message: {
+                            Text("Revoke this device's current pairing and stop new remote tasks. Already running work may finish. Its files are not deleted. To connect again, a fresh pairing is required.")
+                        }
+                    if device.canRemove != true {
+                        Text("Removal needs a compatible Router and a locally enrolled device.")
+                            .font(.system(size:10)).foregroundColor(codasMuted)
+                    }
                 }
                 if !model.actionMessage.isEmpty {
                     Text(model.actionMessage).font(.system(size: 11))
@@ -706,8 +856,8 @@ struct DevicePanelView: View {
             HStack(spacing:9) {
                 CodasPeerBadge()
                 VStack(alignment:.leading,spacing:3) {
-                    Text("Codas.").font(.system(size:19,weight:.bold)).tracking(-0.9)
-                    Text("YOUR DEVICE NETWORK").font(.system(size:9,weight:.medium)).tracking(0.5)
+                    Text("Codas").font(.system(size:19,weight:.bold)).tracking(-0.9)
+                    Text("MACOS · YOUR DEVICE NETWORK").font(.system(size:9,weight:.medium)).tracking(0.5)
                         .foregroundColor(codasMuted)
                 }
                 Spacer()
@@ -730,10 +880,11 @@ struct DevicePanelView: View {
             .padding(.horizontal,16)
             .frame(height:66)
             .accessibilityIdentifier("panel-header")
-            if model.showingEnrollment || model.showingRequests || model.selectedDeviceID != nil {
+            if model.showingDirectories || model.showingEnrollment || model.showingRequests || model.selectedDeviceID != nil {
                 HStack(spacing: 9) {
                     Button {
-                        if model.showingEnrollment { model.closeEnrollment() }
+                        if model.showingDirectories { model.showingDirectories = false }
+                        else if model.showingEnrollment { model.closeEnrollment() }
                         else if model.showingRequests { model.showingRequests = false }
                         else { model.selectedDeviceID = nil; model.actionMessage = "" }
                     } label: {
@@ -742,7 +893,7 @@ struct DevicePanelView: View {
                     }.buttonStyle(.plain)
                     .accessibilityIdentifier("panel-back")
                     Spacer(minLength:0)
-                    Text(model.showingEnrollment ? "Add device" : model.showingRequests ? "HTTPS requests" : "Device details")
+                    Text(model.showingDirectories ? "Working directories" : model.showingEnrollment ? "Add device" : model.showingRequests ? "HTTPS requests" : "Device details")
                         .font(.system(size:12,weight:.medium)).foregroundColor(codasMuted).lineLimit(1)
                 }
                 .padding(.horizontal,16).frame(height:38)
@@ -750,14 +901,15 @@ struct DevicePanelView: View {
             }
             ScrollView {
                 Group {
-                    if model.showingEnrollment { enrollment }
+                    if model.showingDirectories { WorkspaceDirectoriesView(model: model.workspaceDirectories) }
+                    else if model.showingEnrollment { enrollment }
                     else if model.showingRequests { requestDetail }
                     else if model.selectedDeviceID != nil { detail }
                     else { listing }
                 }
                 .frame(maxWidth: .infinity, alignment: .topLeading)
             }
-            .id(model.showingEnrollment ? "enrollment" : model.showingRequests ? "requests" : model.selectedDeviceID.map { "device:\($0)" } ?? "devices")
+            .id(model.showingDirectories ? "directories" : model.showingEnrollment ? "enrollment" : model.showingRequests ? "requests" : model.selectedDeviceID.map { "device:\($0)" } ?? "devices")
             .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
             .accessibilityIdentifier("panel-scroll")
             Divider().overlay(codasLine)
@@ -766,7 +918,7 @@ struct DevicePanelView: View {
                      ?? "Local status only")
                     .font(.system(size:10)).foregroundColor(codasMuted)
                 Spacer()
-                Button("Quit") { NSApplication.shared.terminate(nil) }
+                Button("Quit") { if !model.workspaceDirectories.busy { NSApplication.shared.terminate(nil) } }
                     .font(.system(size:11)).buttonStyle(.plain)
             }
             .padding(.horizontal,16).frame(height:36)

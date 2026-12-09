@@ -24,7 +24,7 @@ async function walk(directory) {
 }
 
 test('retired DCE implementation cannot re-enter the active source or deployment entrypoints', async () => {
-  for (const directory of ['src','deploy','scripts','clients/windows/lib','clients/windows/runtime','.github/workflows']) {
+  for (const directory of ['src','deploy','scripts','clients/windows/lib','clients/windows/runtime','clients/shared/network_view/lib','.github/workflows']) {
     for (const filename of await walk(path.join(root,directory))) {
       const relative = path.relative(root, filename).split(path.sep).join('/');
       assert.equal(retired.test(relative), false, `Retired implementation path: ${relative}`);

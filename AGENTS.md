@@ -5,6 +5,7 @@
 - The RC8 pre-DCE baseline is the clean development base. The superseded DCE experiment is retained in its original Git history, not imported into this branch. Do not merge the old architecture wholesale or add its journal, recovery envelope, or witness dependencies back into the new implementation.
 - Keep established authentication, revocation, device permissions, and production access boundaries intact. A displayed role or simulated lease is never an execution authorization. Production membership, ingress, and execution require a separately verified and supported authorization path; do not treat this refactor as approval for a refused production operation.
 - Port accepted platform and UI fixes individually with regression tests. The new branch is not a production release; the currently installed runtime must not be replaced by this older baseline.
+- Preserve the accepted client experience and independent platform capabilities. Compare the latest accepted Mac and Windows sources with the clean branch before dropping any file or feature. DCE-specific controls may be retired; unrelated UI, local workspace management, device discovery, tray/menu lifecycle, transport, and execution components must be retained or explicitly tracked for reconciliation.
 
 - Read `docs/findings.md`, `docs/thoughts.md`, `docs/todos.md`,
   `docs/git-workflow.md`, and `SECURITY.md` before substantial work.

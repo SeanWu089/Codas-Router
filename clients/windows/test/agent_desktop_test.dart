@@ -74,8 +74,10 @@ void main() {
     expect(tester.widget<TextField>(field).enabled, isTrue);
     expect(tester.widget<TextField>(field).controller!.text, isEmpty);
     await tester.enterText(field, 'https://other.example.test');
-    expect(tester.widget<TextField>(field).controller!.text,
-      'https://other.example.test');
+    expect(
+      tester.widget<TextField>(field).controller!.text,
+      'https://other.example.test',
+    );
     await tester.pumpWidget(const SizedBox());
     m.dispose();
   });
@@ -215,6 +217,25 @@ void main() {
     await tester.pumpWidget(const SizedBox());
     m.dispose();
   });
+  testWidgets(
+    'network panel uses real availability rather than invented devices',
+    (tester) async {
+      await tester.binding.setSurfaceSize(const Size(330, 540));
+      addTearDown(() => tester.binding.setSurfaceSize(null));
+      final m = TestModel();
+      await tester.pumpWidget(AgentDesktop(model: m));
+      await tester.tap(find.byTooltip('网络'));
+      await tester.pump();
+      expect(find.text('Status unavailable'), findsOneWidget);
+      expect(m.enabled, isFalse);
+      await tester.tap(find.byTooltip('返回'));
+      await tester.pump();
+      expect(find.byTooltip('设置'), findsOneWidget);
+      expect(tester.takeException(), isNull);
+      await tester.pumpWidget(const SizedBox());
+      m.dispose();
+    },
+  );
   testWidgets('explicit exit stops access before native window destruction', (
     tester,
   ) async {

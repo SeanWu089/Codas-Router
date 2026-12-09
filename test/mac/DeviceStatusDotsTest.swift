@@ -25,8 +25,8 @@ struct DeviceStatusDotsTest {
         precondition(DeviceStatusDot.entries(input, updated: now.addingTimeInterval(-21), now: now).allSatisfy { !$0.online })
         precondition(DeviceStatusDot.entries(input, updated: nil, now: now).allSatisfy { !$0.online })
         let many = DeviceStatusDot.entries((0..<7).map { device(String($0)) }, updated: now, now: now)
-        precondition(DeviceStatusDot.tooltip(many, title: "Connected").contains("first 5 of 7"))
-        precondition(DeviceStatusDot.tooltip(entries, title: "Partial").contains("Unknown"))
+        precondition(DeviceStatusDot.tooltip(many, title: "Connected").contains("first 4 of 7"))
+        precondition(DeviceStatusDot.tooltip(entries, title: "Partial").contains("Offline (unverified)"))
 
         // Reproduce the reported panel: name order is phone, laptop, PC, while
         // opaque IDs sort the online PC ahead of the offline laptop.
@@ -51,11 +51,12 @@ struct DeviceStatusDotsTest {
         try FileManager.default.createDirectory(at: output, withIntermediateDirectories: true)
         for dark in [false, true] {
             for scale in [1, 2, 3] {
-                for count in [0, 3, 5, 7] {
+                for count in [0, 3, 4, 7] {
                     let view = DeviceStatusDotsView(image: icon)
                     let data = count == 3 ? screenshotEntries : Array(many.prefix(count))
                     let width = view.update(entries: data, partial: true, height: 24)
                     precondition(width <= 40)
+                    precondition(view.visibleCount == min(data.count, 4))
                     let background = PreviewBackground(frame: view.frame)
                     background.addSubview(view)
                     let rep = NSBitmapImageRep(bitmapDataPlanes: nil, pixelsWide: Int(width) * scale,

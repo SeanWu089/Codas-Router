@@ -20,6 +20,7 @@ struct DeviceInfo: Decodable, Identifiable {
     // A successful heartbeat or HTTP health response is not execution proof.
     let executionVerified: Bool?
     let lastSeenAt: Double?
+    var canRemove: Bool? = nil
 
     var displayTitle: String {
         if status == "external-unavailable" { return "External unavailable" }
@@ -30,7 +31,7 @@ struct DeviceInfo: Decodable, Identifiable {
         if executionVerified == false { return "Execution failed" }
         if backendReachable == false && kind != "agent" { return "Backend unavailable" }
         if executionVerified == true { return "Ready" }
-        return kind == "agent" ? "Agent online" : "Online"
+        return "Online"
     }
 
     enum DisplaySeverity { case ready, connected, caution, offline, unknown }
@@ -38,12 +39,16 @@ struct DeviceInfo: Decodable, Identifiable {
     var displaySeverity: DisplaySeverity {
         switch displayTitle {
         case "Ready": return .ready
-        case "Online", "Agent online": return .connected
+        case "Online": return .connected
         case "Offline": return .offline
         case "Unknown": return .unknown
         default: return .caution
         }
     }
+
+    var isDisplayOnline: Bool { displaySeverity == .ready || displaySeverity == .connected }
+    var presenceTitle: String { isDisplayOnline ? "Online" : "Offline" }
+    var presenceHelp: String { displayTitle == "Unknown" ? "Not verified · connection status unknown" : displayTitle }
 
     var backendTitle: String {
         if kind == "agent" { return "Unverified (heartbeat only)" }
@@ -173,7 +178,7 @@ struct DeviceDirectoryClient {
         let agents = state["agents"] as? [String: [String: Any]] ?? [:]
         var entries: [String: DeviceInfo] = [:]
         for (id, record) in agents {
-            guard !id.isEmpty, id.count <= 128 else { continue }
+            guard !id.isEmpty, id.count <= 128, record["revokedAt"] == nil else { continue }
             let label = record["label"] as? String ?? id
             let platform = record["platform"] as? String ?? "unknown"
             entries[id] = DeviceInfo(id: id, installationId: nil,
@@ -210,8 +215,10 @@ struct DeviceDirectoryClient {
             try? JSONSerialization.jsonObject(with: $0) as? [String: Any]
         }
         let localInstallation = state?["installationId"] as? String
+        let agents = state?["agents"] as? [String: [String: Any]] ?? [:]
         return records.compactMap { record in
-            guard let id = record["id"] as? String, !id.isEmpty else { return nil }
+            guard let id = record["id"] as? String, !id.isEmpty,
+                  agents[id]?["revokedAt"] == nil else { return nil }
             let installation = record["installationId"] as? String
             let rename = record["rename"] as? [String: Any]
             return DeviceInfo(id: id, installationId: installation,
@@ -276,6 +283,17 @@ struct DeviceDirectoryClient {
               object["ok"] as? Bool == true else { throw DirectoryFailure.invalidReply }
         let sync = object["sync"] as? [String: Any] ?? [:]
         return (sync["attempted"] as? Int ?? 0, sync["delivered"] as? Int ?? 0)
+    }
+
+    func remove(id: String) async throws {
+        let valid = CharacterSet.urlPathAllowed.subtracting(CharacterSet(charactersIn: "/?#%"))
+        guard let escaped = id.addingPercentEncoding(withAllowedCharacters: valid) else {
+            throw DirectoryFailure.requestFailed("Invalid device identifier")
+        }
+        let data = try await fetch("/_codassol/devices/\(escaped)", method: "DELETE")
+        guard let object = try JSONSerialization.jsonObject(with: data) as? [String: Any],
+              object["ok"] as? Bool == true, object["revoked"] as? Bool == true,
+              object["id"] as? String == id else { throw DirectoryFailure.invalidReply }
     }
 
     func health(port: Int, path: String) async -> RouterHealth {

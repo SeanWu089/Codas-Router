@@ -9,6 +9,8 @@ environment:
 dependencies:
   flutter:
     sdk: flutter
+  codas_network_view:
+    path: ../shared/network_view
 
 dev_dependencies:
   flutter_test:

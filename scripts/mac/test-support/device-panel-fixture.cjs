@@ -36,6 +36,12 @@ const server = http.createServer((req, res) => {
       ]
     })); return;
   }
+  if (req.method === 'DELETE' && req.url === '/_codassol/devices/fixture-agent') {
+    res.writeHead(200); res.end(JSON.stringify({ok:true,revoked:true,id:'fixture-agent'})); return;
+  }
+  if (req.method === 'DELETE' && req.url === '/_codassol/devices/win-id') {
+    res.writeHead(409); res.end(JSON.stringify({error:'device_removal_unsupported'})); return;
+  }
   if (req.method === 'PATCH' && req.url === '/_codassol/devices/win-id') {
     const chunks = [];
     req.on('data', (c) => chunks.push(c));

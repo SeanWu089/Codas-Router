@@ -243,6 +243,9 @@ real deployment identities and addresses in accordance with `SECURITY.md`.
 - [x] Develop and test a read-only role projection model using synthetic member and lease snapshots. Five focused tests and 110 full-suite tests passed. No production authority or remote execution is granted by this model.
 - [x] Reconcile previously developed legacy device revocation and authenticated read-only directory/Core display behavior, with credential and SSE regression coverage. No production deployment.
 - [x] Add a regression guard against reintroducing retired architecture paths or imports into the active code.
-- [ ] Reconcile remaining post-RC8 platform/client improvements without importing the superseded architecture; native packaging and physical acceptance remain pending.
+- [x] Restore the accepted Mac menu UI, drag ordering, status dots, local workspace management, and independent native packaging/runner sources. Verify panel, layout, workspace model, launcher and installer fixtures.
+- [x] Restore the accepted shared network UI and Windows compact network page, authenticated read-only directory, and native window/tray presentation. Shared Flutter tests: 5 passed; Windows Flutter tests: 25 passed; both analysis checks passed. Native Windows packaging and actual-device acceptance remain pending.
+- [ ] Compare and selectively reconcile remaining Windows runtime/root-editing, local backend lifecycle, development tooling and Android observer UI differences. Do not carry over the old DCE candidate/signing UI or assume the old RC9 binary is compatible with the new architecture.
+- [ ] Verify native Windows build, complete production-only compatibility review, and retain every accepted feature before proposing a client release.
 - [ ] Establish a supported, reviewed production authorization and ingress migration before enabling any new execution path.
 - [ ] Acceptance: Mac offline, WPC exclusively serves authorized requests, Mac rejoin does not preempt, and Android remains an observer.

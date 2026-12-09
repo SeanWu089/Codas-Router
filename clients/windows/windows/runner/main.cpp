@@ -30,7 +30,7 @@ int APIENTRY wWinMain(_In_ HINSTANCE instance, _In_opt_ HINSTANCE prev,
     project.set_dart_entrypoint_arguments(GetCommandLineArguments());
     FlutterWindow window(project);
     Win32Window::Point origin(10, 10);
-    Win32Window::Size size(380, 640);
+    Win32Window::Size size(350, 580);
     if (!window.Create(L"Codas for Windows", origin, size)) {
       exit_code = EXIT_FAILURE;
     } else {

@@ -13,6 +13,95 @@ import 'main.dart' as shared;
 import 'agent_network.dart';
 import 'core_device_info.dart';
 
+import 'package:codas_network_view/network_overview.dart';
+
+// Uses only the locally paired Agent credential; never an admin token.
+// This is display data, not election proof or a remote execution grant.
+class LiveNetworkDirectory extends ChangeNotifier {
+  LiveNetworkDirectory(this.model);
+  final AgentModel model;
+  NetworkOverview? _snapshot;
+  String? _snapshotOrigin;
+  NetworkOverview? get snapshot =>
+      model.paired && model.endpoint == _snapshotOrigin ? _snapshot : null;
+  Timer? _poll;
+  bool _busy = false;
+  bool _disposed = false;
+  void start() {
+    _poll ??= Timer.periodic(
+      const Duration(seconds: 5),
+      (_) => unawaited(refresh()),
+    );
+    unawaited(refresh());
+  }
+
+  @override
+  void dispose() {
+    _disposed = true;
+    _poll?.cancel();
+    super.dispose();
+  }
+
+  Future<void> refresh() async {
+    if (_busy || _disposed || !Platform.isWindows || !model.paired) {
+      return;
+    }
+    _busy = true;
+    final client = HttpClient()..connectionTimeout = const Duration(seconds: 4);
+    try {
+      final base = Platform.environment['LOCALAPPDATA'];
+      if (base == null || !model.paired) throw StateError('unpaired');
+      final config = jsonDecode(
+        await File('$base\\CodasWindowsAgent\\state-v3\\agent.json')
+            .readAsString(),
+      );
+      if (config is! Map ||
+          config['agentToken'] is! String ||
+          config['device'] is! Map) {
+        throw StateError('invalid profile');
+      }
+      final origin = validateCoordinatorOrigin(model.endpoint);
+      if (validateCoordinatorOrigin(config['routerUrl'] as String) != origin) {
+        throw StateError('origin mismatch');
+      }
+      final req = await client
+          .getUrl(Uri.parse('$origin/_codassol/agent/network-view'))
+          .timeout(const Duration(seconds: 5));
+      req.followRedirects = false;
+      req.headers.set(
+        HttpHeaders.authorizationHeader,
+        'Bearer ${config['agentToken']}',
+      );
+      final response = await req.close().timeout(const Duration(seconds: 5));
+      if (response.statusCode != 200) throw StateError('view unavailable');
+      final data = <int>[];
+      await for (final chunk in response.timeout(const Duration(seconds: 5))) {
+        if (data.length + chunk.length > 256 * 1024) {
+          throw StateError('view too large');
+        }
+        data.addAll(chunk);
+      }
+      final next = NetworkOverview.parse(jsonDecode(utf8.decode(data)));
+      if (next == null || next.localId != config['device']['id']) {
+        throw StateError('unverified view');
+      }
+      if (!_disposed && model.paired && model.endpoint == origin) {
+        _snapshot = next;
+        _snapshotOrigin = origin;
+        notifyListeners();
+      }
+    } catch (_) {
+      if (!_disposed && snapshot?.fresh == true) {
+        _snapshot = _snapshot?.stale();
+        notifyListeners();
+      }
+    } finally {
+      client.close(force: true);
+      _busy = false;
+    }
+  }
+}
+
 class AgentModel extends ChangeNotifier {
   AgentModel({bool loadLocalProfile = true}) {
     if (loadLocalProfile) unawaited(_loadProfile());
@@ -187,7 +276,8 @@ class AgentModel extends ChangeNotifier {
         }
         break;
       case 'paired':
-        if (message['endpoint'] == endpoint && endpoint.isNotEmpty &&
+        if (message['endpoint'] == endpoint &&
+            endpoint.isNotEmpty &&
             message['workspace'] is String) {
           paired = true;
           endpoint = message['endpoint'] as String;
@@ -346,6 +436,7 @@ class AgentDesktop extends StatelessWidget {
 
 enum AgentPanelPage {
   home,
+  network,
   settings,
   config,
   diagnostics,
@@ -364,6 +455,8 @@ class AgentPage extends StatefulWidget {
 class _AgentPageState extends State<AgentPage>
     with SingleTickerProviderStateMixin {
   late final AgentModel model;
+  LiveNetworkDirectory? _directory;
+  final List<String> _deviceOrder = [];
   late final AnimationController motion;
   final endpoint = TextEditingController();
   final root = TextEditingController();
@@ -494,8 +587,17 @@ class _AgentPageState extends State<AgentPage>
         if (mounted) unawaited(_syncTray());
       });
     }
+    if (Platform.isWindows && widget.model == null) {
+      _directory = LiveNetworkDirectory(model)
+        ..addListener(_directoryChanged)
+        ..start();
+    }
     model.addListener(update);
     update();
+  }
+
+  void _directoryChanged() {
+    if (mounted && page == AgentPanelPage.network) setState(() {});
   }
 
   void update() {
@@ -518,6 +620,8 @@ class _AgentPageState extends State<AgentPage>
   @override
   void dispose() {
     if (nativeTray) tray.setMethodCallHandler(null);
+    _directory?.removeListener(_directoryChanged);
+    _directory?.dispose();
     model.removeListener(update);
     if (widget.model == null) model.dispose();
     endpoint.dispose();
@@ -548,9 +652,8 @@ class _AgentPageState extends State<AgentPage>
       origin = validateCoordinatorOrigin(endpoint.text);
     } on StateError {
       navigate(AgentPanelPage.config);
-      ScaffoldMessenger.of(context).showSnackBar(
-        const SnackBar(content: Text('请填写可信的 HTTPS Core 地址')),
-      );
+      ScaffoldMessenger.of(context)
+          .showSnackBar(const SnackBar(content: Text('请填写可信的 HTTPS Core 地址')));
       return;
     }
     final workspace = root.text.trim();
@@ -639,6 +742,7 @@ class _AgentPageState extends State<AgentPage>
 
   String get pageTitle => switch (page) {
     AgentPanelPage.home => '',
+    AgentPanelPage.network => '',
     AgentPanelPage.settings => '设置',
     AgentPanelPage.config => '连接配置',
     AgentPanelPage.diagnostics => '连接诊断',
@@ -666,7 +770,7 @@ class _AgentPageState extends State<AgentPage>
   );
 
   Widget header() => SizedBox(
-    height: 44,
+    height: page == AgentPanelPage.network ? 36 : 44,
     child: Row(
       children: [
         if (page == AgentPanelPage.home)
@@ -677,25 +781,26 @@ class _AgentPageState extends State<AgentPage>
             onPressed: back,
             icon: const Icon(Icons.chevron_left_rounded, size: 28),
           ),
-          Flexible(
-            child: Text(
-              pageTitle,
-              overflow: TextOverflow.ellipsis,
-              style: const TextStyle(fontSize: 22, fontWeight: FontWeight.w700),
+          if (page != AgentPanelPage.network)
+            Flexible(
+              child: Text(
+                pageTitle,
+                overflow: TextOverflow.ellipsis,
+                style: const TextStyle(
+                  fontSize: 22,
+                  fontWeight: FontWeight.w700,
+                ),
+              ),
             ),
-          ),
         ],
         const Spacer(),
-        const Text(
-          'WINDOWS',
-          style: TextStyle(
-            fontSize: 11,
-            color: art.codasMuted,
-            fontWeight: FontWeight.w400,
-          ),
-        ),
         if (page == AgentPanelPage.home) ...[
-          const SizedBox(width: 12),
+          IconButton(
+            tooltip: '网络',
+            onPressed: () => navigate(AgentPanelPage.network),
+            icon: const Icon(Icons.hub_outlined, size: 22, color: art.codasInk),
+          ),
+          const SizedBox(width: 4),
           Material(
             shape: const CircleBorder(),
             color: const Color(0xffe9e9e5),
@@ -1004,14 +1109,40 @@ class _AgentPageState extends State<AgentPage>
   );
 
   Widget settingsBody() => pageList([
-    const Text('当前设备', style: TextStyle(fontSize: 12, color: art.codasMuted)),
-    const SizedBox(height: 7),
-    Text(
-      localName,
-      style: const TextStyle(fontSize: 23, fontWeight: FontWeight.w700),
+    Row(
+      children: [
+        Expanded(
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              const Text(
+                '当前设备',
+                style: TextStyle(fontSize: 12, color: art.codasMuted),
+              ),
+              const SizedBox(height: 7),
+              Text(
+                localName,
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+                style: const TextStyle(
+                  fontSize: 23,
+                  fontWeight: FontWeight.w700,
+                ),
+              ),
+              const SizedBox(height: 6),
+              Text(
+                title,
+                style: const TextStyle(fontSize: 13, color: art.codasMuted),
+              ),
+            ],
+          ),
+        ),
+        TextButton(
+          onPressed: () => navigate(AgentPanelPage.network),
+          child: const Text('网络'),
+        ),
+      ],
     ),
-    const SizedBox(height: 6),
-    Text(title, style: const TextStyle(fontSize: 13, color: art.codasMuted)),
     const SizedBox(height: 24),
     section('连接与访问', [
       setting(
@@ -1079,7 +1210,10 @@ class _AgentPageState extends State<AgentPage>
               autocorrect: false,
               enableSuggestions: false,
               style: const TextStyle(fontSize: 12),
-              decoration: inputDecoration('Core HTTPS 地址', hint: 'https://core.example.com'),
+              decoration: inputDecoration(
+                'Core HTTPS 地址',
+                hint: 'https://core.example.com',
+              ),
             ),
             const SizedBox(height: 14),
             TextField(
@@ -1228,9 +1362,9 @@ class _AgentPageState extends State<AgentPage>
     body: SafeArea(
       child: Center(
         child: ConstrainedBox(
-          constraints: const BoxConstraints(maxWidth: 360, maxHeight: 600),
+          constraints: const BoxConstraints(maxWidth: 330, maxHeight: 540),
           child: Padding(
-            padding: const EdgeInsets.all(20),
+            padding: const EdgeInsets.all(14),
             child: Column(
               crossAxisAlignment: CrossAxisAlignment.stretch,
               children: [
@@ -1238,6 +1372,12 @@ class _AgentPageState extends State<AgentPage>
                 Expanded(
                   child: switch (page) {
                     AgentPanelPage.home => homeBody(),
+                    AgentPanelPage.network => NetworkOverviewPanel(
+                      view: _directory?.snapshot,
+                      compact: true,
+                      showPlatform: false,
+                      order: _deviceOrder,
+                    ),
                     AgentPanelPage.settings => settingsBody(),
                     AgentPanelPage.config => configBody(),
                     AgentPanelPage.diagnostics => diagnosticsBody(),

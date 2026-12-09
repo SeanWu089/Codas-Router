@@ -41,7 +41,23 @@ struct DevicePanelLayoutTest {
                 "Negative secondary-display coordinates must not change available size")
 
         for size in [normalSize, shortSize] {
-            let model = DevicePanelModel(client: DeviceDirectoryClient(routerPort: fixturePort, stateFile: state))
+            let directoryModel = WorkspaceDirectoryModel { request in
+                precondition(request.command == "list", "Layout test must not edit live configuration")
+                return .init(ok:true,roots:["/fixture/Projects","/fixture/AnotherProject"],managed:true,recoveryPending:false)
+            }
+            let suite = "codas-order-test-\(UUID().uuidString)"
+            let defaults = UserDefaults(suiteName: suite)!
+            defer { defaults.removePersistentDomain(forName: suite) }
+            let client = DeviceDirectoryClient(routerPort: fixturePort, stateFile: state)
+            let model = DevicePanelModel(client: client, workspaceDirectories:directoryModel, orderDefaults:defaults)
+            let original = model.others.map(\.id)
+            require(original.count >= 2, "Device order fixture needs two devices")
+            model.moveDevice(original[1], to: original[0])
+            require(model.others.first?.id == original[1], "Device did not move up")
+            let reloaded = DevicePanelModel(client: client, workspaceDirectories:directoryModel, orderDefaults:defaults)
+            require(reloaded.others.map(\.id) == model.others.map(\.id), "Device order did not persist")
+            model.moveDevice(original[1], to: original[0])
+            require(model.others.map(\.id) == original, "Device order did not move down")
             // View appearance must not contact real services during a layout test.
             model.loading = true
             Task { await model.refreshUsage() }
@@ -100,6 +116,17 @@ struct DevicePanelLayoutTest {
             verifyGeometry(host, popover: popover, size: size, route: "back to local detail")
             require(abs(scrollView(in: host.view).contentView.bounds.minY) < 1,
                     "Returning from requests must reset device detail scrolling")
+            model.showingDirectories = true
+            settle(host)
+            let directoryDeadline = Date().addingTimeInterval(2)
+            while !directoryModel.loaded && Date() < directoryDeadline { RunLoop.main.run(until:Date().addingTimeInterval(0.02)) }
+            require(directoryModel.loaded && directoryModel.roots.count == 2, "Working directories fixture was not loaded")
+            settle(host)
+            verifyGeometry(host,popover:popover,size:size,route:"working directories")
+            try savePreview(host,size:size,route:"working-directories")
+            model.showingDirectories = false
+            settle(host)
+            verifyGeometry(host,popover:popover,size:size,route:"back from working directories")
             model.selectedDeviceID = nil
             settle(host)
             verifyGeometry(host, popover: popover, size: size, route: "back to devices")
