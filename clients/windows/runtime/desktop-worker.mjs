@@ -1,4 +1,6 @@
 import { createInterface } from 'node:readline';
+import { execFile } from 'node:child_process';
+import { promisify } from 'node:util';
 import { randomUUID } from 'node:crypto';
 import { readFile, writeFile, mkdir, realpath, stat, rename } from 'node:fs/promises';
 import path from 'node:path';
@@ -6,7 +8,7 @@ import os from 'node:os';
 import { startManagedBackend, BACKEND_URL } from './managed-backend.mjs';
 import { AgentConfigStore } from './core/src/agent-config.js';
 import { enrollAgent, runAgent } from './core/src/agent.js';
-import { validateOrigin, pinnedConfigStore, probeCoordinator, classifyJob, canApprove, authorizeSessionTool } from './desktop-policy.mjs';
+import { validateOrigin, pinnedConfigStore, probeCoordinator, classifyJob, canApprove, authorizeSessionTool, validateWindowsRootScope, parseWorkspaceRoots } from './desktop-policy.mjs';
 
 const send = (value) => { if (!process.stdout.destroyed) process.stdout.write(JSON.stringify(value)+'\n'); };
 const stateDir = path.join(process.env.LOCALAPPDATA || os.homedir(), 'CodasWindowsAgent', 'state-v3');
@@ -54,15 +56,19 @@ async function stop() {
   setTimeout(()=>process.exit(0),250).unref();
 }
 async function validateWorkspace(value) {
-  if (typeof value !== 'string' || !path.isAbsolute(value)) fail('WORKSPACE_REQUIRED');
-  const root = await realpath(value).catch(()=>fail('WORKSPACE_REQUIRED'));
-  if (!(await stat(root)).isDirectory()) fail('WORKSPACE_REQUIRED');
-  const home = await realpath(os.homedir());
-  const relative = path.relative(home,root);
-  if (!relative || relative.startsWith('..') || path.isAbsolute(relative) ||
-      relative.split(path.sep).some(part=>part.startsWith('.')) ||
-      /^(AppData|Windows)([\\/]|$)/i.test(relative)) fail('WORKSPACE_SCOPE_REQUIRED');
-  return root;
+  const home=await realpath(os.homedir());
+  const roots=[];
+  for(const selected of parseWorkspaceRoots(value)) {
+    const {root,drive}=validateWindowsRootScope(selected,home,process.env.SystemRoot||'C:\\Windows');
+    const canonical=await realpath(root).catch(()=>fail('WORKSPACE_REQUIRED'));
+    if(!equalPath(path.resolve(canonical),path.resolve(root))||!(await stat(canonical)).isDirectory())fail('WORKSPACE_SCOPE_REQUIRED');
+    // Fixed local disks only; do not accept mapped network or removable drives.
+    const ps=path.join(process.env.SystemRoot,'System32','WindowsPowerShell','v1.0','powershell.exe');
+    const {stdout}=await promisify(execFile)(ps,['-NoProfile','-NonInteractive','-Command',`[int]([System.IO.DriveInfo]::new('${drive}').DriveType)`],{windowsHide:true,timeout:8000});
+    if(stdout.trim()!=='3')fail('WORKSPACE_SCOPE_REQUIRED');
+    if(!roots.some(x=>equalPath(x,canonical)))roots.push(canonical);
+  }
+  return roots;
 }
 async function checkApprovedBackend(root) {
   if (!backend) fail('BUNDLED_BACKEND_UNAVAILABLE');
@@ -83,7 +89,7 @@ async function readPaired() {
 async function writeProfile(config) {
   await mkdir(stateDir,{recursive:true});
   const temp=profilePath+'.tmp';
-  await writeFile(temp,JSON.stringify({endpoint:config.routerUrl,workspace:config.device.roots[0],paired:true},null,2),'utf8');
+  await writeFile(temp,JSON.stringify({endpoint:config.routerUrl,workspace:config.device.roots[0],workspaces:config.device.roots,paired:true},null,2),'utf8');
   await rename(temp,profilePath);
 }
 async function requestApproval(job, root, mode) {
@@ -120,15 +126,16 @@ async function start(message) {
     const origin=validateOrigin(message.endpoint);
     sessionOrigin=origin;
     store=pinnedConfigStore(new AgentConfigStore(path.join(stateDir,'agent.json')),origin);
-    const root=await validateWorkspace(message.workspace);
+    const roots=await validateWorkspace(message.workspace);
+    const root=roots[0];
     let config=await readPaired();
     if(config) {
       if(config.routerUrl!==origin || config.devspace?.baseUrl!==BACKEND_URL ||
-          config.device?.platform!=='win32' || config.device.roots?.length!==1 ||
-          !equalPath(config.device.roots[0],root)) fail('PAIRING_PROFILE_MISMATCH');
+          config.device?.platform!=='win32' || !Array.isArray(config.device.roots) || !config.device.roots.length ||
+          config.device.roots.some(r=>typeof r!=='string')) fail('PAIRING_PROFILE_MISMATCH');
     }
     diagnostic('backend','checking');
-    backend=await startManagedBackend({stateDir,root,isStopping:()=>stopping,onExit:()=>{if(!stopping){send({type:'error',code:'BUNDLED_BACKEND_UNAVAILABLE'});void stop();}}});
+    backend=await startManagedBackend({stateDir,root:roots,previousRoots:config?.device.roots,isStopping:()=>stopping,onExit:()=>{if(!stopping){send({type:'error',code:'BUNDLED_BACKEND_UNAVAILABLE'});void stop();}}});
     process.env.CODASSOL_DEVSPACE_AUTH_FILE=backend.authFile;
     const [backendCheck]=await Promise.allSettled([verifyApprovedBackend(root),probePublic(true)]);
     if(backendCheck.status==='rejected') throw backendCheck.reason;
@@ -139,13 +146,18 @@ async function start(message) {
       stage='pairing';
       config=await enrollAgent({
         routerUrl:origin,pairingToken:code,deviceId:'windows-'+randomUUID(),
-        label:os.hostname(),roots:[root],devspaceBaseUrl:BACKEND_URL,configStore:store
+        label:os.hostname(),roots,devspaceBaseUrl:BACKEND_URL,configStore:store
       });
+    }
+    else if(JSON.stringify(config.device.roots)!==JSON.stringify(roots)) {
+      // Only an explicit local reconnect can update advertised scope; keep
+      // the pinned origin, device ID, agent token and backend owner token.
+      config=await store.save({...config,device:{...config.device,roots}});
     }
     // Never print the token or copy another installation's credentials.
     if(stopping) return;
     await writeProfile(config);
-    send({type:'paired',endpoint:origin,workspace:root});
+    send({type:'paired',endpoint:origin,workspace:root,workspaces:roots});
     stage='sse';
     await runAgent({configStore:store,transport:'sse',stopSignal:()=>stopping,
       onSessionState:state,authorizeJob:job=>requestApproval(job,root,authorizationMode)});

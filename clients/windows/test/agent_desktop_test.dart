@@ -208,7 +208,7 @@ void main() {
       tester
           .widget<TextField>(find.byKey(const ValueKey('workspace-field')))
           .enabled,
-      isFalse,
+      isTrue,
     );
     expect(m.enabled, isFalse);
     expect(tester.takeException(), isNull);

@@ -239,6 +239,7 @@ bool FlutterWindow::OnCreate() {
         result->NotImplemented();
       });
   flutter_controller_->engine()->SetNextFrameCallback([this]() { ShowPanel(); });
+  InstallTray();
   flutter_controller_->ForceRedraw();
   return true;
 }
@@ -280,10 +281,13 @@ LRESULT FlutterWindow::MessageHandler(HWND hwnd, UINT const message,
       }
       return 0;
     }
+    case WM_ACTIVATE:
+      if (LOWORD(wparam) == WA_INACTIVE && tray_added_ && !pending_) HidePanel();
+      break;
     case WM_CLOSE:
-      if (!exit_approved_ && channel_ready_) {
-        if (tray_added_) HidePanel();
-        else RequestExit();
+      if (!exit_approved_) {
+        if (tray_added_ || InstallTray()) HidePanel();
+        else ShowWindow(hwnd, SW_MINIMIZE);
         return 0;
       }
       break;

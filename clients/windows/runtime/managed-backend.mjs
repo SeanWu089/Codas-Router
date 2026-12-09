@@ -15,14 +15,16 @@ async function plainDir(dir) {
   const st = await lstat(dir);
   if (!st.isDirectory() || st.isSymbolicLink() || !equal(await realpath(dir),dir)) fail('BACKEND_SCOPE_MISMATCH');
 }
-export async function prepareBackendState(stateDir,root) {
+export async function prepareBackendState(stateDir,root,{previousRoots}={}) {
+  const roots=Array.isArray(root)?root:[root];
+  if(!roots.length)fail('BACKEND_SCOPE_MISMATCH');
   await mkdir(stateDir,{recursive:true});
   await plainDir(stateDir);
   const dir = path.join(stateDir,'backend');
   const config = {
     configVersion:1,
     server:{host:'127.0.0.1',port:BACKEND_PORT,publicBaseUrl:BACKEND_URL},
-    workspaces:{allowedRoots:[root],worktreeRoot:path.join(stateDir,'worktrees')},
+    workspaces:{allowedRoots:roots,worktreeRoot:path.join(stateDir,'worktrees')},
     storage:{stateDir:path.join(stateDir,'backend-storage')},
     tools:{mode:'codex'},
     skills:{enabled:false,paths:[],agentDir:path.join(stateDir,'agents')},
@@ -40,7 +42,7 @@ export async function prepareBackendState(stateDir,root) {
       await rename(staged,dir);
     } finally { await rm(staged,{recursive:true,force:true}); }
   }
-  async function verify() {
+  async function verify({allowPrevious=false}={}) {
     await plainDir(dir);
     for(const name of ['config.jsonc','auth.json']){
       const p=path.join(dir,name); const s=await lstat(p);
@@ -49,15 +51,22 @@ export async function prepareBackendState(stateDir,root) {
     const actual = await readJson(path.join(dir,'config.jsonc'));
     const auth = await readJson(path.join(dir,'auth.json'));
     // No inherited global configuration or broader roots.
-    if(JSON.stringify(actual)!==JSON.stringify(config) ||
-       typeof auth.ownerToken!=='string' || auth.ownerToken.length<32) fail('BACKEND_SCOPE_MISMATCH');
-    if(!equal(await realpath(root),root)) fail('BACKEND_SCOPE_MISMATCH');
+    if(typeof auth.ownerToken!=='string'||auth.ownerToken.length<32)fail('BACKEND_SCOPE_MISMATCH');
+    const prior=previousRoots&&{...config,workspaces:{...config.workspaces,allowedRoots:previousRoots}};
+    if(JSON.stringify(actual)!==JSON.stringify(config)){
+      if(!allowPrevious||!prior||JSON.stringify(actual)!==JSON.stringify(prior))fail('BACKEND_SCOPE_MISMATCH');
+      for(const item of roots)if(!equal(await realpath(item),item))fail('BACKEND_SCOPE_MISMATCH');
+      const staged=path.join(dir,'config-'+randomUUID()+'.tmp');
+      try {await writeFile(staged,JSON.stringify(config,null,2),{flag:'wx',mode:0o600});await rename(staged,path.join(dir,'config.jsonc'));}
+      finally{await rm(staged,{force:true});}
+    }
+    for(const item of roots)if(!equal(await realpath(item),item))fail('BACKEND_SCOPE_MISMATCH');
   }
-  await verify();
+  await verify({allowPrevious:true});
   return {dir,authFile:path.join(dir,'auth.json'),verify};
 }
-export async function startManagedBackend({stateDir,root,isStopping=()=>false,onExit=()=>{},runtime=runtimeDir}) {
-  const state = await prepareBackendState(stateDir,root);
+export async function startManagedBackend({stateDir,root,previousRoots,isStopping=()=>false,onExit=()=>{},runtime=runtimeDir}) {
+  const state = await prepareBackendState(stateDir,root,{previousRoots});
   if(isStopping()) fail('BACKEND_STOPPED');
   const cli=path.join(runtime,'devspace','node_modules','@waishnav','devspace','dist','cli.js');
   const preload=path.join(runtime,'backend-preload.mjs');

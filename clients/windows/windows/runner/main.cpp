@@ -7,10 +7,7 @@
 int APIENTRY wWinMain(_In_ HINSTANCE instance, _In_opt_ HINSTANCE prev,
                       _In_ wchar_t* command_line, _In_ int show_command) {
   // One instance per Windows logon session. A second launch only opens the UI.
-#if defined(_DEBUG)
-  constexpr auto mutex_name = L"Local\\CodasWindowsDev-UI-v1";
-  constexpr auto window_title = L"Codas Dev (Debug)";
-#elif FLUTTER_VERSION_BUILD == 9
+#if FLUTTER_VERSION_BUILD == 9
   constexpr auto mutex_name = L"Local\\CodasWindowsNetworkPreview-UI-v1";
   constexpr auto window_title = L"Codas Network Preview";
 #else
@@ -33,6 +30,14 @@ int APIENTRY wWinMain(_In_ HINSTANCE instance, _In_opt_ HINSTANCE prev,
     return EXIT_SUCCESS;
   }
   if (!::AttachConsole(ATTACH_PARENT_PROCESS) && ::IsDebuggerPresent()) CreateAndAttachConsole();
+#if defined(_DEBUG)
+  // Same authenticated loopback VM service used by flutter run. Do not
+  // disable service auth codes or bind the debugger to a public interface.
+  if (GetEnvironmentVariableW(L"FLUTTER_ENGINE_SWITCHES", nullptr, 0) == 0) {
+    SetEnvironmentVariableW(L"FLUTTER_ENGINE_SWITCHES", L"1");
+    SetEnvironmentVariableW(L"FLUTTER_ENGINE_SWITCH_1", L"enable-dart-profiling=true");
+  }
+#endif
   const HRESULT com = ::CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED);
   int exit_code = EXIT_SUCCESS;
   {

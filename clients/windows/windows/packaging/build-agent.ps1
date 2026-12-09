@@ -1,4 +1,4 @@
-param([switch]$NetworkOnboardingPreview)
+param([switch]$NetworkOnboardingPreview, [switch]$HotRestartBundle)
 $ErrorActionPreference = 'Stop'
 $root = (Resolve-Path (Join-Path $PSScriptRoot '..\..')).Path
 Push-Location $root
@@ -12,10 +12,11 @@ try {
     if ($LASTEXITCODE -ne 0) { throw 'flutter test failed' }
     $buildNumber = if ($NetworkOnboardingPreview) { 9 } else { 10 }
     $previewArgs = if ($NetworkOnboardingPreview) { @('--dart-define=CODAS_NETWORK_ONBOARDING=true') } else { @() }
-    & $flutter build windows --release --target lib/agent_desktop.dart --build-name 0.2.0 --build-number $buildNumber @previewArgs
+    $mode = if ($HotRestartBundle) { "debug" } else { "release" }
+    & $flutter build windows "--$mode" --target lib/agent_desktop.dart --build-name 0.2.0 --build-number $buildNumber @previewArgs
     if ($LASTEXITCODE -ne 0) { throw 'Windows build failed' }
 
-    $release = Join-Path $root 'build\windows\x64\runner\Release'
+    $release = Join-Path $root ('build\windows\x64\runner\'+$(if ($HotRestartBundle) { 'Debug' } else { 'Release' }))
     foreach ($file in @('CodasWindowsAgent.exe', 'flutter_windows.dll', 'data\flutter_assets')) {
         if (-not (Test-Path (Join-Path $release $file))) { throw "Incomplete build: $file" }
     }
@@ -107,6 +108,11 @@ try {
     }
     $manifest | ConvertTo-Json | Set-Content (Join-Path $runtime 'release-manifest.json') -Encoding UTF8
 
+    if ($HotRestartBundle) {
+        if (!(Test-Path (Join-Path $release "data\flutter_assets\kernel_blob.bin"))) { throw "Debug kernel missing" }
+        Get-Item $release
+        return
+    }
     $compiler = $env:CODAS_ISCC
     if (-not $compiler -or -not (Test-Path -LiteralPath $compiler)) { throw 'Pinned Inno Setup 7 compiler required' }
     $longest = Get-ChildItem -LiteralPath $release -File -Recurse | Sort-Object { $_.FullName.Length } -Descending | Select-Object -First 1

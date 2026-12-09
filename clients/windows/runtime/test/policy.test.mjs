@@ -93,3 +93,14 @@ test('explicit local session grant authorizes only existing tools',async()=>{
   state.enabled=true;
   assert.equal(await invoke({type:'confirm',name:'exec_command'},'session-v1',job,async()=>{throw Error('scope mismatch');}),false);
 });
+
+
+import {validateWindowsRootScope,parseWorkspaceRoots} from '../desktop-policy.mjs';
+test('explicit fixed-drive paths and multiple roots, no system or UNC expansion',()=>{
+ const home='C:\\Users\\Fixture',system='C:\\Windows';
+ assert.equal(validateWindowsRootScope('E:\\Projects',home,system).drive,'E:\\');
+ assert.equal(validateWindowsRootScope('C:\\Users\\Fixture\\Desktop',home,system).root,'C:\\Users\\Fixture\\Desktop');
+ for(const value of ['C:\\','C:\\Windows','C:\\Users\\Other','C:\\Users\\Fixture\\AppData','\\\\server\\share','E:relative'])assert.throws(()=>validateWindowsRootScope(value,home,system));
+ assert.deepEqual(parseWorkspaceRoots('E:\\Projects\nC:\\Users\\Fixture\\Desktop\ne:\\projects').map(x=>x.toLowerCase()),['e:\\projects','c:\\users\\fixture\\desktop']);
+ assert.throws(()=>parseWorkspaceRoots(''));
+});

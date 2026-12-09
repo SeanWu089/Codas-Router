@@ -14,10 +14,10 @@ function reject() { throw new Error("PRIVATE_STATE_ACL_REQUIRED"); }
 
 // Intentionally support a narrow descriptor subset. Unknown ACE types, rights,
 // flags, owners and untrusted principals fail closed rather than being repaired.
-export function verifyPrivateDescriptor(sddl, sid, { root = false } = {}) {
+export function verifyPrivateDescriptor(sddl, sid, { root = false, elevatedAdministrator = false } = {}) {
   if (!SID.test(sid) || typeof sddl !== "string") reject();
-  const match = /^O:(S-1-\d+(?:-\d+)+)G:[^:]+D:([A-Z]*)(\(.*\))$/.exec(sddl.trim());
-  if (!match || match[1] !== sid || (root && !match[2].includes("P")) ||
+  const match = /^O:(S-1-\d+(?:-\d+)+|BA)G:[^:]+D:([A-Z]*)(\(.*\))$/.exec(sddl.trim());
+  if (!match || (match[1] !== sid && !(elevatedAdministrator && ["BA", "S-1-5-32-544"].includes(match[1]))) || (root && !match[2].includes("P")) ||
       !/^(?:P|AI|AR)*$/.test(match[2])) reject();
   const acePattern = /\(([^()]*)\)/g;
   const aces = [...match[3].matchAll(acePattern)];
@@ -77,7 +77,12 @@ export function createWindowsPrivateDirectoryAdapter({
   // DCE calls this read-only path frequently while maintaining a lease.
   // Batch descriptor and reparse checks into one PowerShell invocation;
   // retain the same literal-path, ownership, ACE and realpath checks.
-  const verifyBatch = async (sid) => {
+  // Elevated Windows tokens may create objects owned by Administrators.
+  // Permit this already-trusted principal only for an enabled admin token;
+  // retain all current-user full-access, protected-DACL and ACE checks.
+  let administratorCheck;
+  const elevated = () => administratorCheck ??= invoke(powershell,["-NoLogo","-NoProfile","-NonInteractive","-Command","$ErrorActionPreference='Stop'; $p=[Security.Principal.WindowsPrincipal]::new([Security.Principal.WindowsIdentity]::GetCurrent()); $p.IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)"]).then(value=>value === "True");
+  const verifyBatch = async (sid, elevatedAdministrator) => {
     for(const file of [base,parent,stateDir]){const stat=await lstat(file);if(stat.isSymbolicLink()||!stat.isDirectory()||!equal(await realpath(file),file))reject();}
     const entries=await readdir(stateDir,{withFileTypes:true});
     if(entries.length>32||entries.some(entry=>!entry.isFile()))reject();
@@ -87,14 +92,15 @@ export function createWindowsPrivateDirectoryAdapter({
     const command="$ErrorActionPreference='Stop'; $items=ConvertFrom-Json -InputObject $env:CODAS_ACL_BATCH; $results=@($items | ForEach-Object { $p=$_.file; $i=Get-Item -LiteralPath $p -Force; $s=if($_.acl){(Get-Acl -LiteralPath $p).Sddl}else{''}; [PSCustomObject]@{file=$p;attributes=[int]$i.Attributes;sddl=$s} }); ConvertTo-Json -InputObject $results -Compress";
     let results;try{results=JSON.parse(await invoke(powershell,["-NoLogo","-NoProfile","-NonInteractive","-Command",command],{CODAS_ACL_BATCH:JSON.stringify(items)}));}catch{reject();}
     if(!Array.isArray(results)||results.length!==items.length)reject();
-    for(let i=0;i<items.length;i++){const item=items[i],result=results[i];if(result?.file!==item.file||!Number.isInteger(result.attributes)||(result.attributes&1024))reject();if(item.acl)verifyPrivateDescriptor(result.sddl,sid,{root:item.root===true});}
+    for(let i=0;i<items.length;i++){const item=items[i],result=results[i];if(result?.file!==item.file||!Number.isInteger(result.attributes)||(result.attributes&1024))reject();if(item.acl)verifyPrivateDescriptor(result.sddl,sid,{root:item.root===true,elevatedAdministrator});}
   };
   return async (dir,{create}) => {
     if (!equal(dir,stateDir)) reject();
     const identity = await invoke(path.join(system32,"whoami.exe"),["/user","/fo","csv","/nh"]);
     const sid = /,"(S-1-\d+(?:-\d+)+)"$/.exec(identity)?.[1];
     if (!sid) reject();
-    if(batchRead===true&&!create){await verifyBatch(sid);return;}
+    const elevatedAdministrator = await elevated();
+    if(batchRead===true&&!create){await verifyBatch(sid,elevatedAdministrator);return;}
     await plain(base,true);
     if (create) await mkdir(parent).catch(e=>{if(e.code!=="EEXIST")throw e;});
     await plain(parent,true);
@@ -113,7 +119,7 @@ export function createWindowsPrivateDirectoryAdapter({
     }
     const verify = async (file,root) => {
       const sddl = await inspect(file,"Get-Acl -LiteralPath $env:CODAS_ACL_QUERY | Select-Object -ExpandProperty Sddl");
-      verifyPrivateDescriptor(sddl,sid,{root});
+      verifyPrivateDescriptor(sddl,sid,{root,elevatedAdministrator});
     };
     await verify(stateDir,true);
     const entries=await readdir(stateDir,{withFileTypes:true});

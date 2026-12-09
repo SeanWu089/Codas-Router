@@ -1,7 +1,9 @@
 import 'dart:async';
 import 'dart:convert';
+import 'dart:developer' as developer;
 import 'dart:io';
 
+import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 
@@ -61,7 +63,9 @@ class AgentModel extends ChangeNotifier {
           profile['workspace'] is String) {
         endpoint = validateCoordinatorOrigin(profile['endpoint'] as String);
         paired = true;
-        workspace = profile['workspace'] as String;
+        workspace = profile['workspaces'] is List
+            ? (profile['workspaces'] as List).whereType<String>().join('\n')
+            : profile['workspace'] as String;
         changed();
       }
     } catch (_) {
@@ -211,7 +215,9 @@ class AgentModel extends ChangeNotifier {
             message['workspace'] is String) {
           paired = true;
           endpoint = message['endpoint'] as String;
-          workspace = message['workspace'] as String;
+          workspace = message['workspaces'] is List
+              ? (message['workspaces'] as List).whereType<String>().join('\n')
+              : message['workspace'] as String;
         }
         break;
       case 'diagnostic':
@@ -335,9 +341,33 @@ class AgentModel extends ChangeNotifier {
   }
 }
 
+Future<void> publishLocalDebugService() async {
+  if (!kDebugMode || !Platform.isWindows) return;
+  final base = Platform.environment['LOCALAPPDATA'];
+  if (base == null) return;
+  try {
+    for (var i = 0; i < 40; i++) {
+      final uri = (await developer.Service.getInfo()).serverUri;
+      if (uri != null && uri.scheme == 'http' &&
+          ['127.0.0.1', 'localhost', '::1'].contains(uri.host) &&
+          uri.hasPort && uri.path.length > 1) {
+        final dir = Directory('$base\\CodasWindowsAgent');
+        await dir.create(recursive: true);
+        await File('${dir.path}\\debug-vm-service.json').writeAsString(
+          jsonEncode({'pid': pid, 'uri': uri.toString()}), flush: true);
+        return;
+      }
+      await Future<void>.delayed(const Duration(milliseconds: 250));
+    }
+  } catch (_) {
+    // The debug connection is optional; never log the service credential.
+  }
+}
+
 void main() {
   WidgetsFlutterBinding.ensureInitialized();
   runApp(const AgentDesktop());
+  if (kDebugMode) unawaited(publishLocalDebugService());
 }
 
 class AgentDesktop extends StatelessWidget {
@@ -400,6 +430,7 @@ class _AgentPageState extends State<AgentPage>
   late final AnimationController motion;
   final endpoint = TextEditingController();
   final root = TextEditingController();
+  String? _lastSyncedWorkspace;
   final pairing = TextEditingController();
   AgentPanelPage page = AgentPanelPage.home;
   AgentPanelPage detailParent = AgentPanelPage.settings;
@@ -594,7 +625,10 @@ class _AgentPageState extends State<AgentPage>
     if (!mounted) return;
     if (model.paired) {
       if (endpoint.text != model.endpoint) endpoint.text = model.endpoint;
-      if (root.text != model.workspace) root.text = model.workspace;
+      if (_lastSyncedWorkspace != model.workspace) {
+        _lastSyncedWorkspace = model.workspace;
+        root.text = model.workspace;
+      }
       pairing.clear();
     }
     if (model.enabled && model.phase != 'stopping') {
@@ -710,7 +744,7 @@ class _AgentPageState extends State<AgentPage>
     'PAIRING_REQUIRED' => '请输入首次配对码。',
     'HTTPS_ORIGIN_REQUIRED' => '请填写可信的 HTTPS 入口域名。',
     'WORKSPACE_REQUIRED' ||
-    'WORKSPACE_SCOPE_REQUIRED' => '请选择个人用户目录下已存在的专用项目文件夹。',
+    'WORKSPACE_SCOPE_REQUIRED' => '请选择现有用户项目目录或明确授权的本地固定磁盘目录。',
     'RUNTIME_UNAVAILABLE' => '运行组件缺失或无法启动。请检查正常安装状态；不会自动恢复组件。',
     'STOP_NOT_VERIFIED' => '尚未确认访问组件退出，请再次关闭或退出应用。',
     _ => '未能完成连接或配对，请检查配置与已授权的本地运行环境。',
@@ -1211,11 +1245,13 @@ class _AgentPageState extends State<AgentPage>
             TextField(
               key: const ValueKey('workspace-field'),
               controller: root,
-              enabled: !model.enabled && !model.paired,
+              enabled: !model.enabled,
+              minLines: 2,
+              maxLines: 6,
               style: const TextStyle(fontSize: 12),
               decoration: inputDecoration(
-                '专用工作目录',
-                hint: r'C:\Users\you\Documents\CodasWorkspace',
+                '授权工作目录（每行一个）',
+                hint: r'E:\Projects',
               ),
             ),
             if (!model.paired) ...[
@@ -1246,7 +1282,15 @@ class _AgentPageState extends State<AgentPage>
       ),
     ]),
     const SizedBox(height: 12),
-    if (!model.paired)
+    if (model.paired) ...[
+      Text('关闭访问后可增删或修改目录，再应用并连接。设备身份和配对信息保持不变。',
+        style: const TextStyle(color: art.codasMuted, fontSize: 12)),
+      const SizedBox(height: 8),
+      FilledButton(
+        onPressed: _toggleBusy ? null : () => toggle(!model.enabled),
+        child: Text(model.enabled ? '关闭访问以修改目录' : '应用并连接'),
+      ),
+    ] else
       FilledButton(
         onPressed: () {
           FocusScope.of(context).unfocus();

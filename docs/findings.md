@@ -204,3 +204,7 @@ The canonical iCloud checkout still had dataless Git and Swift source files afte
 ## 2026-11-28 — Windows public origin separation
 
 RC8 replaces the personal ingress in Dart and runtime policy with a user-entered HTTPS DNS origin, pinned per session to stored pairing credentials. Old private history and archives are excluded. Existing paired devices stay bound to their original origin. Public release remains a candidate until physical acceptance.
+
+### 2026-12-09 — Windows Debug integration and ACL diagnosis
+- GitHub Windows elevated runner created private directories owned by Administrators even with protected DACL. Retain exact user full-access/inheritance, trusted trustees, and fail-closed checks; recognize that group owner only for a verified enabled administrator token. Native CI validation remains required.
+- Debug must use the real Agent entrypoint and complete pinned runtime, not a disabled preview model. VM service discovery is authenticated loopback only, stored locally outside the authorized workspace; never publish its credential. Root updates require local consent with access stopped, preserve device and backend identity, and replace only a verified prior exact backend scope. Panel hide is separate from explicit exit.

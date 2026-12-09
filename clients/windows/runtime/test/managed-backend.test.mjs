@@ -24,3 +24,19 @@ test('fresh backend config isolates its own identity and allowed root',async()=>
   await assert.rejects(backend.verify(),/BACKEND_SCOPE_MISMATCH/);
  }finally{await rm(base,{recursive:true,force:true});}
 });
+
+test('explicit stopped-session root update preserves backend identity and revokes old roots',async()=>{
+ const base=await mkdtemp(path.join(await realpath(os.tmpdir()),'codas-roots-'));
+ try {
+  const old=path.join(base,'old'),a=path.join(base,'a'),b=path.join(base,'b'),stateDir=path.join(base,'state');
+  await Promise.all([old,a,b].map(x=>mkdir(x)));
+  const first=await prepareBackendState(stateDir,old);const auth=await readFile(first.authFile,'utf8');
+  await assert.rejects(prepareBackendState(stateDir,[a,b],{previousRoots:[a]}),/BACKEND_SCOPE_MISMATCH/);
+  const changed=await prepareBackendState(stateDir,[a,b],{previousRoots:[old]});
+  assert.deepEqual(JSON.parse(await readFile(path.join(changed.dir,'config.jsonc'),'utf8')).workspaces.allowedRoots,[a,b]);
+  assert.equal(await readFile(changed.authFile,'utf8'),auth);
+  await assert.rejects(first.verify(),/BACKEND_SCOPE_MISMATCH/);
+  await prepareBackendState(stateDir,[b],{previousRoots:[a,b]});
+  assert.deepEqual(JSON.parse(await readFile(path.join(changed.dir,'config.jsonc'),'utf8')).workspaces.allowedRoots,[b]);
+ } finally {await rm(base,{recursive:true,force:true});}
+});

@@ -9,6 +9,12 @@ const sid="S-1-5-21-100-200-300-1001";
 test("ACL descriptor requires exact owner, private protected root and inherited full access",()=>{
   const safe="O:"+sid+"G:"+sid+"D:PAI(A;OICI;FA;;;"+sid+")(A;OICI;FA;;;SY)";
   assert.equal(verifyPrivateDescriptor(safe,sid,{root:true}),true);
+  const adminOwned=safe.replace("O:"+sid,"O:BA");
+  assert.throws(()=>verifyPrivateDescriptor(adminOwned,sid,{root:true}));
+  assert.equal(verifyPrivateDescriptor(adminOwned,sid,{root:true,elevatedAdministrator:true}),true);
+  assert.throws(()=>verifyPrivateDescriptor(adminOwned+"(A;OICI;FR;;;BU)",sid,{root:true,elevatedAdministrator:true}));
+  assert.throws(()=>verifyPrivateDescriptor(adminOwned.replace("OICI;FA;;;"+sid,"OICI;FR;;;"+sid),sid,{root:true,elevatedAdministrator:true}));
+  assert.throws(()=>verifyPrivateDescriptor(safe.replace("O:"+sid,"O:S-1-5-21-100-200-300-1002"),sid,{root:true,elevatedAdministrator:true}));
   for (const unsafe of [
     safe.replace("D:PAI","D:AI"),
     safe.replace("O:"+sid,"O:BA"),

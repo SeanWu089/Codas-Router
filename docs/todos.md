@@ -236,3 +236,9 @@ real deployment identities and addresses in accordance with `SECURITY.md`.
 - [ ] Verify public Windows CI, checksum and installer before prerelease.
 - [ ] Fresh physical PC pairing, RC7 upgrade, reconnect and stop tests. Separate explicit Core re-enrollment flow not implemented.
 - [ ] Review candidate into develop and promote to main only after acceptance.
+
+## 2026-12-09 — Full-function Windows Debug acceptance
+- [ ] WIN-DEV-01 — Build the real Agent entrypoint in Debug mode, bundle pinned Node/DevSpace and the DCE worker, verify native ACL and election gates before compilation. Attach through authenticated loopback VM service; verify Hot Reload and Hot Restart separately. Restart can interrupt the owned worker; do not report uninterrupted execution.
+- [ ] WIN-ROOTS-01 — Close access, edit authorized roots (one local path per line), apply and connect without re-pairing; test add, edit and remove, and verify advertised and backend roots match. Test an explicitly selected fixed non-system disk directory and rejection of system or mapped-network paths. Existing OS user rights remain unchanged.
+- [ ] WIN-TRAY-01 — Click outside panel or X: hide without stopping access or the DCE worker. Reopen via tray; verify a fresh remote operation. Explicit Exit alone stops and closes the workers; if tray registration fails, minimize rather than exit.
+- [ ] CORE-SIMPLE-04 — Verify physical Mac-offline/WPC-only lease and stale predecessor refusal using explicitly provisioned candidate identity. Current desktop candidate is membership-only; independent production ingress/execution after takeover is not established.

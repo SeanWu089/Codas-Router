@@ -1,4 +1,23 @@
 import { Buffer } from 'node:buffer';
+import path from 'node:path';
+
+// A local user must explicitly select each drive or folder; no implicit grant.
+export function validateWindowsRootScope(value, home, systemRoot) {
+  const w=path.win32;
+  if(typeof value!=='string'||!(/^[a-z]:[\\/]/i.test(value))||!w.isAbsolute(value))throw Error('WORKSPACE_REQUIRED');
+  const root=w.resolve(value), drive=w.parse(root).root;
+  const rel=w.relative(home,root);
+  const insideHome=!!rel&&!rel.startsWith('..')&&!w.isAbsolute(rel)&&!rel.split(w.sep).some(p=>p.startsWith('.'))&&!/^(AppData|Windows)([\\/]|$)/i.test(rel);
+  if(drive.toLowerCase()===w.parse(systemRoot).root.toLowerCase()&&!insideHome)throw Error('WORKSPACE_SCOPE_REQUIRED');
+  return {root,drive};
+}
+export function parseWorkspaceRoots(value) {
+  const roots=Array.isArray(value)?value:typeof value==='string'?value.split(/\r?\n/):[];
+  if(roots.length>16||roots.some(v=>typeof v!=='string'))throw Error('WORKSPACE_REQUIRED');
+  const result=[...new Map(roots.map(v=>v.trim()).filter(Boolean).map(v=>[v.toLowerCase(),v])).values()];
+  if(!result.length)throw Error('WORKSPACE_REQUIRED');
+  return result;
+}
 // The user selects the HTTPS origin locally. Bind every persisted config
 // read and write to that exact origin for the lifetime of this worker.
 export function validateOrigin(value) {
