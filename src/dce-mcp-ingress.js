@@ -1,0 +1,49 @@
+import {isNetworkId,isNodeId} from './network-identity.js';
+
+// Read ONLY the transactionally committed Witness state. A caller-supplied
+// host, heartbeat, or cached previous Core can never select an upstream.
+export function selectDceMcpIngress({state,networkId,ownerId,origins,publicOrigin,now=Date.now()}){
+  const e=state?.election,m=e?.manifest,a=e?.authority,l=a?.lease;
+  if(!isNetworkId(networkId)||!isNetworkId(ownerId)||e?.protocol!==2||m?.networkId!==networkId||m?.ownerId!==ownerId||e.pending||a?.version!==1||!Number.isSafeInteger(a.epoch)||a.epoch<1||!isNodeId(l?.ownerId)||!Number.isSafeInteger(l.expiresAt)||l.expiresAt<=now||!m.eligible?.includes(l.ownerId)||!m.members?.includes(l.ownerId)||m.revoked?.includes(l.ownerId)||!e.acknowledged?.includes(l.ownerId))return null;
+  try {
+    const pins=new Map();
+    for(const [id,value] of Object.entries(origins??{})){
+      const u=new URL(value);
+      if(!isNodeId(id)||u.protocol!=='https:'||u.username||u.password||u.pathname!=='/'||u.search||u.hash||u.origin===publicOrigin||[...pins.values()].includes(u.origin))return null;
+      pins.set(id,u.origin);
+    }
+    const origin=pins.get(l.ownerId);if(!origin)return null;
+    return {origin,nodeId:l.ownerId,epoch:a.epoch,revision:m.revision,digest:m.digest};
+  }catch{return null;}
+}
+
+const unavailable=()=>new Response(JSON.stringify({error:'core_authority_unavailable'}),{status:503,headers:{'content-type':'application/json','cache-control':'no-store'}});
+// Explicit opt-in for separately provisioned upstreams which both validate
+// the SAME public OAuth issuer. This does not issue credentials, copy local
+// owner tokens, or make the legacy Mac bearer valid on Windows.
+export function createDceMcpIngress({publicOrigin,readRoute,fetchFn=fetch,sharedIssuerVerified=false}={}){
+  const u=new URL(publicOrigin);
+  if(u.protocol!=='https:'||u.username||u.password||u.pathname!=='/'||u.search||u.hash||typeof readRoute!=='function'||sharedIssuerVerified!==true)throw Error('Explicit shared public issuer and route authority required');
+  const allowedHeaders=['authorization','content-type','accept','mcp-protocol-version','mcp-session-id','mcp-method','mcp-name'];
+  return async request=>{
+    const incoming=new URL(request.url);
+    if(incoming.origin!==u.origin||incoming.pathname!=='/mcp'||incoming.search||request.method!=='POST')return new Response(null,{status:404});
+    if(!/^Bearer [^\s]+$/.test(request.headers.get('authorization')??''))return new Response(null,{status:401});
+    let route;
+    try{route=await readRoute();}catch{return unavailable();}
+    if(!route||!isNodeId(route.nodeId)||!Number.isSafeInteger(route.epoch)||route.epoch<1)return unavailable();
+    // Never retry a request on another Core after an ambiguous response.
+    // Strip caller-supplied routing/authority headers and pin HTTPS origin.
+    let target;
+    try{target=new URL(route.origin);if(target.protocol!=='https:'||target.origin===u.origin||target.username||target.password||target.pathname!=='/'||target.search||target.hash)return unavailable();}catch{return unavailable();}
+    const headers=new Headers();for(const k of allowedHeaders){const v=request.headers.get(k);if(v!==null)headers.set(k,v);}
+    try{
+      const upstream=await fetchFn(target.origin+'/mcp',{method:'POST',headers,body:request.body,redirect:'manual',duplex:'half',signal:request.signal});
+      if(upstream.status>=300&&upstream.status<400){await upstream.body?.cancel();return unavailable();}
+      // Backend must validate both OAuth and its own live lease. Do not
+      // expose Set-Cookie, redirect locations or node-specific host headers.
+      const out=new Headers({'cache-control':'no-store'});for(const k of ['content-type','mcp-session-id','mcp-protocol-version','www-authenticate','retry-after']){const v=upstream.headers.get(k);if(v!==null)out.set(k,v);}
+      return new Response(upstream.body,{status:upstream.status,headers:out});
+    }catch{return unavailable();}
+  };
+}
