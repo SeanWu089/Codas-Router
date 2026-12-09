@@ -563,8 +563,9 @@ class _AgentPageState extends State<AgentPage>
   }
 
   Future<void> _pollCandidate() async {
-    if (!mounted || _exitBusy || _candidateBusy || _candidateBridge == null)
+    if (!mounted || _exitBusy || _candidateBusy || _candidateBridge == null) {
       return;
+    }
     _candidateBusy = true;
     try {
       final value = await _candidateBridge!.call({'type': 'liveStatus'});
@@ -578,11 +579,12 @@ class _AgentPageState extends State<AgentPage>
         _candidateEpoch = verified ? value['coreEpoch'] as int : null;
       });
     } catch (_) {
-      if (mounted)
+      if (mounted) {
         setState(() {
           _candidateRole = 'recovering';
           _candidateEpoch = null;
         });
+      }
     } finally {
       _candidateBusy = false;
     }
