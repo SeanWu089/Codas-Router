@@ -204,3 +204,8 @@ The canonical iCloud checkout still had dataless Git and Swift source files afte
 ## 2026-11-28 — Windows public origin separation
 
 RC8 replaces the personal ingress in Dart and runtime policy with a user-entered HTTPS DNS origin, pinned per session to stored pairing credentials. Old private history and archives are excluded. Existing paired devices stay bound to their original origin. Public release remains a candidate until physical acceptance.
+
+## 2026-12-09 — Clean architecture boundary
+
+- The RC8 checkpoint immediately precedes the experimental DCE integration. A separate branch from that checkpoint contains no DCE, witness, or recovery-envelope implementation files. The experimental history is retained separately; production was not changed.
+- Accepted post-RC8 platform, UI, and device-management fixes need selective reconciliation before any client release. The previous real owner identity preflight passed; this does not authorize device membership or execution. Production signing/provisioning remains unresolved and is not bypassed by the refactor.

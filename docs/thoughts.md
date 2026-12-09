@@ -1,5 +1,9 @@
 # Thoughts
 
+## Active architecture decision — Trusted Personal Network (2026-12-09)
+
+Prefer the simplest design that meets the owner-approved failover and security requirements. Trust is established through explicit device enrollment, not by changing the Core role. Keep device credentials, local permissions and external caller authorization distinct. The coordination service is trusted infrastructure; losing it must not enable competing execution authorities. The older DCE design is archived research rather than a dependency or a migration shortcut. Existing user-facing transport and client features should be ported selectively, never by merging the abandoned implementation.
+
 ## 2026-10-28 — Android scope decision
 
 - Approved: native Android Agent with wireless outbound authenticated connection, local access switch and normal on-device system confirmations. Build location may be any suitable computer/cloud worker; the phone is the installation and test target. This is confirmed work in todos.md.
