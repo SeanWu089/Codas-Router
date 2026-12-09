@@ -162,7 +162,19 @@ async function start(message) {
         if(!config||authorizationMode!=='session-v1')fail('DCE_LOCAL_CONSENT_REQUIRED');
         if(stopping)return;
         const {startDceDesktopCandidate}=await import('./network-router/src/dce-desktop-candidate.js');
-        coreCandidate=await startDceDesktopCandidate({directory:candidateDir,verifyPrivateDirectory:verify,localRouter:{label:os.hostname(),roots,backendPort:BACKEND_PORT,hasConsent:()=>active&&!stopping,checkBackend:async()=>{await backend.check();return !stopping;}}});
+        const {DevSpaceLocalOAuth}=await import('./network-router/src/devspace-local-auth.js');
+        const localOAuth=new DevSpaceLocalOAuth({baseUrl:BACKEND_URL,ownerTokenPath:backend.authFile});
+        let tokenRequest=null;
+        const accessToken=()=>tokenRequest??(tokenRequest=localOAuth.accessToken().finally(()=>{tokenRequest=null;}));
+        const authorizePayload=async payload=>{
+          if(!active||stopping)return false;
+          if(payload?.jsonrpc==='2.0'&&payload.method==='tools/call'&&payload.params?.name==='codassol_list_devices')return true;
+          const job={expiresAt:Date.now()+15000,payload:{type:'devspace-http',request:{method:'POST',path:'/mcp',bodyBase64:Buffer.from(JSON.stringify(payload)).toString('base64')}}};
+          const kind=classifyJob(job);
+          if(kind.type==='protocol')return true;
+          return authorizeSessionTool({mode:authorizationMode,kind,job,getState:()=>({enabled:active&&!stopping,connected:active&&!stopping}),verifyBackend:()=>verifyApprovedBackend(root)});
+        };
+        coreCandidate=await startDceDesktopCandidate({directory:candidateDir,verifyPrivateDirectory:verify,localRouter:{label:os.hostname(),roots,backendPort:BACKEND_PORT,hasConsent:()=>active&&!stopping,checkBackend:async()=>{await backend.check();return !stopping;},accessToken,authorizePayload}});
         if(!coreCandidate)fail('DCE_PROFILE_UNVERIFIED');
         if(stopping){await coreCandidate.stop();return;}
         const publish=()=>send({type:'coreCandidate',value:coreCandidate.status()});

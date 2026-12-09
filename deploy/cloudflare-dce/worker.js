@@ -52,7 +52,7 @@ export class CodasDceJournal extends DurableObject{
 }
 export default{async fetch(request,env){
   const u=new URL(request.url),action=u.pathname.startsWith('/v2/')?u.pathname.slice(4):'';
-  if(u.pathname==='/mcp'){
+  if(['/mcp','/.well-known/oauth-protected-resource','/.well-known/oauth-protected-resource/mcp'].includes(u.pathname)){
     if(env.DCE_MCP_GATEWAY_MODE!=='shared-issuer-v1')return json({error:'gateway_not_enabled'},503);
     try{
       config(env);

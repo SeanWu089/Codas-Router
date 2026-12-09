@@ -117,6 +117,27 @@ function writeBufferedResponse(res, response) {
   res.end(response.body);
 }
 
+async function authorizeDcePublicRequest(config, req, res) {
+  if (!config.dcePublicAccess) return true;
+  try {
+    await config.dcePublicAccess.authorize(bearerToken(req));
+    return true;
+  } catch (error) {
+    if (error?.code === "invalid_token") {
+      res.writeHead(401, {
+        "cache-control": "no-store", "content-type": "application/json",
+        ...config.dcePublicAccess.unauthorizedHeaders()
+      });
+      res.end(JSON.stringify({ error: "invalid_token" }));
+    } else {
+      // An unreadable or stale revocation source is an availability failure,
+      // not an indication that the public client must log in again.
+      sendJson(res, 503, { error: "authorization_state_unavailable" });
+    }
+    return false;
+  }
+}
+
 async function routeMcpRequest(req, res, config, runtime) {
   if (!runtime || req.method !== "POST" || req.url !== "/mcp") return false;
   const body = await readBody(req);
@@ -130,14 +151,19 @@ async function routeMcpRequest(req, res, config, runtime) {
     }
     return false;
   }
+  if (config.dceAuthorizePayload && await config.dceAuthorizePayload(payload) !== true) {
+    sendJson(res, 403, { error: "dce_local_scope_denied" });
+    return true;
+  }
 
   const deviceToolCall = !Array.isArray(payload) && payload?.method === "tools/call" &&
     payload.params?.name === "codassol_list_devices";
   if (deviceToolCall) {
-    if (!await validateOuterAuthorization(config, req)) {
+    if (!config.dcePublicAccess && !await validateOuterAuthorization(config, req)) {
       sendJson(res, 401, { error: "unauthorized" });
       return true;
     }
+    if (!await authorizeDcePublicRequest(config, req, res)) return true;
     if (config.dceRequestGuard && await config.dceRequestGuard() !== true) {
       sendJson(res, 503, { error: "core_authority_unavailable" });
       return true;
@@ -157,11 +183,38 @@ async function routeMcpRequest(req, res, config, runtime) {
   const forwardedBody = routedPayload === payload ? body : Buffer.from(JSON.stringify(routedPayload));
   let response;
   if (decision.deviceId === runtime.localDeviceId) {
+    let localRequest = req;
+    if (config.dcePublicAccess) {
+      // The verified public bearer is never sent to DevSpace. Obtain the
+      // existing locally authorized token before the final live lease check.
+      let token;
+      try { token = await config.dceLocalAccessToken(); } catch {}
+      if (typeof token !== "string" || !token || /\s/.test(token)) {
+        sendJson(res, 503, { error: "local_authorization_unavailable" });
+        return true;
+      }
+      localRequest = { method: req.method, url: req.url, headers: {
+        ...peerForwardedHeaders(req.headers), authorization: `Bearer ${token}`
+      }};
+      // Local OAuth acquisition can await network/IPC. Check revocation and
+      // local consent again instead of dispatching on the earlier decision.
+      if (!await authorizeDcePublicRequest(config, req, res)) return true;
+      if (await config.dceAuthorizePayload(payload) !== true) {
+        sendJson(res, 403, { error: "dce_local_scope_denied" });
+        return true;
+      }
+    }
     if (config.dceRequestGuard && await config.dceRequestGuard() !== true) {
       sendJson(res, 503, { error: "core_authority_unavailable" });
       return true;
     }
-    response = await bufferedRequest(config, req, forwardedBody);
+    response = await bufferedRequest(config, localRequest, forwardedBody);
+    if (config.dcePublicAccess && response.statusCode === 401) {
+      // A failed *local* grant must not expose the backend's issuer or ask
+      // the caller to replace its still-valid, stable public credential.
+      sendJson(res, 503, { error: "local_authorization_unavailable" });
+      return true;
+    }
   } else {
     if (config.dceRequestGuard) {
       // Distributed dispatch requires durable target start fencing and
@@ -787,6 +840,15 @@ export function createRouterServer(config = loadConfig(), runtime = null) {
        config.listenHost !== "127.0.0.1")) {
     throw new Error("Explicit loopback DCE request guard and Router runtime required");
   }
+  if (config.dcePublicAccess !== undefined || config.dceLocalAccessToken !== undefined) {
+    if (typeof config.dceRequestGuard !== "function" ||
+        typeof config.dcePublicAccess?.authorize !== "function" ||
+        typeof config.dcePublicAccess?.unauthorizedHeaders !== "function" ||
+        typeof config.dceLocalAccessToken !== "function" ||
+        typeof config.dceAuthorizePayload !== "function") {
+      throw new Error("Complete fenced public authorization adapters required");
+    }
+  }
   const usage = new TrafficUsage({ stateDir: runtime?.stateDir || config.stateDir, persist: Boolean(runtime?.stateDir || config.stateDir) });
   const server = http.createServer(async (req, res) => {
     if (config.dceRequestGuard) {
@@ -804,6 +866,7 @@ export function createRouterServer(config = loadConfig(), runtime = null) {
         sendJson(res, 403, { error: "dce_route_not_enabled" });
         return;
       }
+      if (req.url === "/mcp" && !await authorizeDcePublicRequest(config, req, res)) return;
     }
     if(runtime?.privateState?.witnessRequired){
       let permitted=false;

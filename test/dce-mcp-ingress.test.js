@@ -21,7 +21,10 @@ test('stable ingress selects only the live acknowledged Core and never retries a
   assert.throws(()=>createDceMcpIngress({...options,sharedIssuerVerified:false}),/shared public issuer/);
   const gateway=createDceMcpIngress(options);
   const call=(auth='Bearer synthetic-fixture')=>gateway(new Request(publicOrigin+'/mcp',{method:'POST',headers:{authorization:auth,'content-type':'application/json','x-codas-core':'spoofed',cookie:'untrusted=fixture'},body:'{}'}));
-  assert.equal((await call('')).status,401);assert.equal(calls.length,0);
+  const discovery=await gateway(new Request(publicOrigin+'/.well-known/oauth-protected-resource/mcp'));
+  assert.equal(discovery.status,200);
+  assert.deepEqual(await discovery.json(),{resource:publicOrigin+'/mcp',authorization_servers:[publicOrigin],bearer_methods_supported:['header'],scopes_supported:['mcp:invoke']});
+  const denied=await call('');assert.equal(denied.status,401);assert.equal(denied.headers.get('www-authenticate'),'Bearer resource_metadata="'+publicOrigin+'/.well-known/oauth-protected-resource"');assert.equal(calls.length,0);
   let r=await call();assert.equal(r.status,200);assert.equal(r.headers.get('content-type'),'text/event-stream');assert.equal(r.headers.has('set-cookie'),false);assert.equal(await r.text(),'event: message\ndata: {}\n\n');assert.deepEqual(calls,[origins[a]+'/mcp']);
   now+=31000;assert.equal((await call()).status,503);assert.equal(calls.length,1);
   assert.equal(act(b,'acquire',{...coordinates,observedEpoch:1}).epoch,2);assert.equal((await call()).status,200);assert.equal(calls.at(-1),origins[b]+'/mcp');

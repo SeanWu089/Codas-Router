@@ -27,8 +27,14 @@ export function createDceMcpIngress({publicOrigin,readRoute,fetchFn=fetch,shared
   const allowedHeaders=['authorization','content-type','accept','mcp-protocol-version','mcp-session-id','mcp-method','mcp-name'];
   return async request=>{
     const incoming=new URL(request.url);
-    if(incoming.origin!==u.origin||incoming.pathname!=='/mcp'||incoming.search||request.method!=='POST')return new Response(null,{status:404});
-    if(!/^Bearer [^\s]+$/.test(request.headers.get('authorization')??''))return new Response(null,{status:401});
+    if(incoming.origin!==u.origin||incoming.search)return new Response(null,{status:404});
+    if(request.method==='GET'&&['/.well-known/oauth-protected-resource','/.well-known/oauth-protected-resource/mcp'].includes(incoming.pathname)){
+      // Discovery belongs to the fixed public origin; it does not depend on
+      // the current Core or reveal the private upstream address.
+      return Response.json({resource:u.origin+'/mcp',authorization_servers:[u.origin],bearer_methods_supported:['header'],scopes_supported:['mcp:invoke']},{headers:{'cache-control':'no-store'}});
+    }
+    if(incoming.pathname!=='/mcp'||request.method!=='POST')return new Response(null,{status:404});
+    if(!/^Bearer [^\s]+$/.test(request.headers.get('authorization')??''))return new Response(null,{status:401,headers:{'cache-control':'no-store','www-authenticate':'Bearer resource_metadata="'+u.origin+'/.well-known/oauth-protected-resource"'}});
     let route;
     try{route=await readRoute();}catch{return unavailable();}
     if(!route||!isNodeId(route.nodeId)||!Number.isSafeInteger(route.epoch)||route.epoch<1)return unavailable();

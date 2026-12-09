@@ -11,6 +11,7 @@ import {startDceRouterService} from './dce-router-service.js';
 import {DeviceRegistry} from './device-registry.js';
 import {WorkspaceBindingStore} from './workspace-bindings.js';
 import {RoutingPolicy} from './routing-policy.js';
+import {loadPublicMcpAccessFromFile} from './dce-public-mcp-access.js';
 
 // Explicit profile selects membership-only or the local MCP Router. The
 // latter must be hosted by the locally authorized backend owner, not the
@@ -27,6 +28,15 @@ export async function startDceDesktopCandidate({directory,verifyPrivateDirectory
   try{await lstat(path.join(directory,'router.json'));throw Error('Conflicting network state');}catch(e){if(e.code!=='ENOENT')throw e;}
   const identity={networkId,ownerId,nodeId};
   const execution=c.mode==='local-router';
+  let publicConfig={};
+  if(c.publicIssuer!==undefined){
+    if(!execution||typeof localRouter?.accessToken!=='function'||typeof localRouter?.authorizePayload!=='function')throw Error('Explicit authorized local public adapter required');
+    const authFile=path.join(directory,'dce-public-auth.json');
+    await storage.checkFile(authFile,4000000);
+    const access=await loadPublicMcpAccessFromFile(authFile,{checkPrivateFile:storage.checkFile});
+    if(access.issuer!==c.publicIssuer)throw Error('Public issuer pin mismatch');
+    publicConfig={dcePublicAccess:access,dceLocalAccessToken:()=>localRouter.accessToken()};
+  }
   if(c.mode!==undefined&&c.mode!=='membership'&&!execution)throw Error('Unknown DCE candidate mode');
   if(execution&&(!localRouter||typeof localRouter.checkBackend!=='function'||typeof localRouter.hasConsent!=='function'||!Array.isArray(localRouter.roots)||!localRouter.roots.length||!localRouter.roots.every(r=>typeof r==='string'&&path.isAbsolute(r))||!Number.isInteger(localRouter.backendPort)||localRouter.backendPort<1024||localRouter.backendPort>65535||localRouter.backendPort===port||localRouter.hasConsent()!==true))throw Error('Authorized local backend required');
   if(!execution&&localRouter)throw Error('Local Router mode not authorized by profile');
@@ -45,7 +55,7 @@ export async function startDceDesktopCandidate({directory,verifyPrivateDirectory
     const devices=new DeviceRegistry();devices.register({id:nodeId,label,platform,presence:'static',roots:[...localRouter.roots]});
     const bindings=await new WorkspaceBindingStore().load();
     const runtime={localDeviceId:nodeId,devices,bindings,routing:new RoutingPolicy({devices,bindings}),catalog:{list:()=>[{id:nodeId,name:label,platform,kind:'router'}]}};
-    service=await startDceRouterService({identity,supervisor,runtime,checkBackend,config:{listenHost:'127.0.0.1',listenPort:port,backendHost:'127.0.0.1',backendPort:localRouter.backendPort,backendTimeoutMs:15000},intervalMs:1000});
+    service=await startDceRouterService({identity,supervisor,runtime,checkBackend,config:{listenHost:'127.0.0.1',listenPort:port,backendHost:'127.0.0.1',backendPort:localRouter.backendPort,backendTimeoutMs:15000,...publicConfig,...(typeof localRouter.authorizePayload==='function'?{dceAuthorizePayload:payload=>localRouter.authorizePayload(payload)}:{})},intervalMs:1000});
   }else service=await startDceMembershipService({identity,supervisor,port,intervalMs:1000});
   return Object.freeze({status(){const s=service.status(),coreRunning=consent()&&backendReady&&s.mayServe===true;return {mode:'dce',networkId,nodeId,coreRunning,coreRole:coreRunning?'core':enabled&&s.role!=='core'?s.role:'recovering',candidateRunning:enabled,executionEnabled:execution&&coreRunning,...(coreRunning?{coreEpoch:s.epoch}:{})};},async stop(){enabled=false;await service.stop();}});
 }

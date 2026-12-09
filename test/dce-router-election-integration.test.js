@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import http from 'node:http';
-import { createHash,randomBytes } from 'node:crypto';
+import { createHash,randomBytes,generateKeyPairSync,sign } from 'node:crypto';
 import { mkdtemp,rm } from 'node:fs/promises';
 import path from 'node:path';
 import os from 'node:os';
@@ -16,8 +16,10 @@ import { startDceRouterService } from '../src/dce-router-service.js';
 import { DeviceRegistry } from '../src/device-registry.js';
 import { RoutingPolicy } from '../src/routing-policy.js';
 import { WorkspaceBindingStore } from '../src/workspace-bindings.js';
+import { createPublicMcpAccess } from '../src/dce-public-mcp-access.js';
+import { createDceMcpIngress,selectDceMcpIngress } from '../src/dce-mcp-ingress.js';
 
-test('real signed journal, autonomous supervisors and Router local dispatch: Mac expiry, WPC takeover, Mac rejoin',{skip:process.platform==='win32'},async t=>{
+async function runTakeover(t, sharedIssuer=false) {
   const net=newNetworkIdentity(),a=net.coreNodeId,b=newNodeId(),owner=newDceOwnerSigningKeys();
   const keys=Object.fromEntries([a,b].map(id=>[id,newDceRecoveryKeyPair()]));
   const ledger={version:2,networkId:net.networkId,ownerId:net.ownerId,revision:1,nodes:[a,b].map((nodeId,i)=>({nodeId,label:'Fixture '+i,platform:i?'win32':'darwin',credentialHash:createHash('sha256').update(nodeId).digest('base64url'),coreAllowed:true,revoked:false}))};
@@ -25,6 +27,17 @@ test('real signed journal, autonomous supervisors and Router local dispatch: Mac
   const config={networkId:net.networkId,ownerId:net.ownerId,ownerPublicKey:owner.publicKey,bootstrapNodeId:a,domain:'https://dce.example.test'};
   const hash=x=>createHash('sha256').update(x).digest('hex');
   let state,now=1000000,reachable=true;
+  const publicOrigin=config.domain,origins={[a]:'https://mac.example.test',[b]:'https://wpc.example.test'};
+  const {publicKey,privateKey}=generateKeyPairSync('ed25519');
+  const kid='fixture-key-1',sub='fixture-owner-subject',jti='fixture-token-identifier-001';
+  const encode=v=>Buffer.from(JSON.stringify(v)).toString('base64url');
+  const issue=(claims={})=>{
+    const message=encode({alg:'EdDSA',typ:'at+jwt',kid})+'.'+encode({iss:publicOrigin,aud:publicOrigin+'/mcp',sub,jti,iat:1000,nbf:1000,exp:2800,scope:'mcp:invoke',...claims});
+    return message+'.'+sign(null,Buffer.from(message),privateKey).toString('base64url');
+  };
+  const publicToken=issue(),revoked=new Set();
+  let consent=true,revocationsUpdatedAt=now,localGrantBlocked=false,revokeDuringExchange=false;
+  const localToken=id=>'fixture-local-'+id;
   const request=(actor,action,payload={},p)=>{if(!reachable)throw Error('unavailable');const token=randomBytes(32).toString('hex'),r=applyDceJournalAction({state,actor,action,payload,packet:p,config,now,newToken:token,newTokenHash:hash(token),presentedTokenHash:payload.claim?hash(payload.claim.fencingToken):undefined});state=r.state;return r.result;};
   assert.equal(request(a,'bootstrap',{},packet),true);
   const services=[],backends=[],dirs=[],hits=[];
@@ -38,7 +51,7 @@ test('real signed journal, autonomous supervisors and Router local dispatch: Mac
       const floor=await openDceObservationFloor({directory,identity,initialize:true});
       const replica=createDceLocalReplica({directory,identity,ownerPublicKey:owner.publicKey,localPrivateKey:keys[id].privateKey});
       const backend=http.createServer(async(req,res)=>{
-        if(req.headers.authorization!=='Bearer fixture-owner'){res.writeHead(401).end();return;}
+        if(req.headers.authorization!=='Bearer '+(sharedIssuer?localToken(id):'fixture-owner')||localGrantBlocked){res.writeHead(401,{'www-authenticate':'Bearer local-only'}).end();return;}
         let body='';for await(const c of req)body+=c;const m=JSON.parse(body);hits.push(id);
         res.writeHead(200,{'content-type':'application/json'}).end(JSON.stringify({jsonrpc:'2.0',id:m.id,result:{node:id}}));
       });await new Promise(r=>backend.listen(0,'127.0.0.1',r));backends.push(backend);
@@ -48,15 +61,43 @@ test('real signed journal, autonomous supervisors and Router local dispatch: Mac
       info={identity,floor,replica,backend,runtime};local.set(id,info);
     }
     const supervisor=createDceNodeSupervisor({identity:info.identity,client:{nodeId:id,request:async(...args)=>request(id,...args)},floor:info.floor,replica:info.replica,clock:()=>now,localConsent:()=>true,runtimeReady:()=>true});
-    const service=await startDceRouterService({identity:info.identity,supervisor,config:{listenHost:'127.0.0.1',listenPort:0,backendHost:'127.0.0.1',backendPort:info.backend.address().port,backendTimeoutMs:2000},runtime:info.runtime,intervalMs:5000});
+    const publicConfig=sharedIssuer?{
+      dcePublicAccess:createPublicMcpAccess({issuer:publicOrigin,trustedKeys:new Map([[kid,publicKey]]),allowedSubjects:new Set([sub]),now:()=>now,revocationReader:async()=>({updatedAt:revocationsUpdatedAt,revokedJtis:[...revoked]})}),
+      dceLocalAccessToken:async()=>{if(revokeDuringExchange)revoked.add(jti);return localToken(id);},
+      dceAuthorizePayload:payload=>consent&&payload?.jsonrpc==='2.0'&&payload.method==='ping'
+    }:{};
+    const service=await startDceRouterService({identity:info.identity,supervisor,config:{listenHost:'127.0.0.1',listenPort:0,backendHost:'127.0.0.1',backendPort:info.backend.address().port,backendTimeoutMs:2000,...publicConfig},runtime:info.runtime,intervalMs:5000});
     services.push(service);return service;
   }
-  const call=async(s)=>{try{const res=await fetch(s.origin+'/mcp',{method:'POST',headers:{authorization:'Bearer fixture-owner','content-type':'application/json',connection:'close'},body:JSON.stringify({jsonrpc:'2.0',id:1,method:'ping'})});return res.status===200?(await res.json()).result.node:res.status;}catch{return 'closed';}};
+  const makeRequest=(origin,token=sharedIssuer?publicToken:'fixture-owner',method='ping')=>new Request(origin+'/mcp',{method:'POST',headers:{authorization:'Bearer '+token,'content-type':'application/json',connection:'close'},body:JSON.stringify({jsonrpc:'2.0',id:1,method})});
+  const result=async res=>res.status===200?(await res.json()).result.node:res.status;
+  const call=async(s,token,method)=>{try{return await result(await fetch(makeRequest(s.origin,token,method)));}catch{return 'closed';}};
   const mac=await start(a),wpc=await start(b);
-  assert.equal(mac.status().epoch,1);assert.equal(await call(mac),a);assert.equal(await call(wpc),503);
-  await mac.stop();now+=31000;
-  await wpc.tick();assert.equal(wpc.status().epoch,2);assert.equal(await call(wpc),b);
+  const upstreams=new Map([[origins[a],mac],[origins[b],wpc]]);
+  const gateway=createDceMcpIngress({publicOrigin,sharedIssuerVerified:true,readRoute:async()=>reachable?selectDceMcpIngress({state,networkId:net.networkId,ownerId:net.ownerId,origins,publicOrigin,now}):null,fetchFn:(target,options)=>fetch(upstreams.get(new URL(target).origin).origin+'/mcp',options)});
+  const callGateway=async(token,method)=>result(await gateway(makeRequest(publicOrigin,token,method)));
+  const callCore=sharedIssuer?()=>callGateway():call;
+  assert.equal(mac.status().epoch,1);assert.equal(await callCore(mac),a);assert.equal(await call(wpc),503);
+  if(sharedIssuer){
+    for(const token of ['fixture-owner',issue({sub:'other-subject'}),issue({scope:'other'}),issue({aud:'https://wrong.example.test/mcp'}),issue({exp:999})])assert.equal(await callGateway(token),401);
+    assert.equal(await callGateway(publicToken,'tools/call'),403);
+    revokeDuringExchange=true;assert.equal(await callGateway(),401);revokeDuringExchange=false;revoked.clear();
+    localGrantBlocked=true;assert.equal(await callGateway(),503);localGrantBlocked=false;
+    consent=false;assert.equal(await callGateway(),403);consent=true;
+    assert.deepEqual(hits,[a]);
+  }
+  await mac.stop();now+=31000;revocationsUpdatedAt=now;
+  await wpc.tick();assert.equal(wpc.status().epoch,2);assert.equal(await callCore(wpc),b);
   const returning=await start(a);assert.equal(returning.status().mayServe,false);assert.equal(await call(returning),503);
-  assert.equal(await call(wpc),b);assert.deepEqual(hits,[a,b,b]);
-  reachable=false;assert.ok([503,'closed'].includes(await call(wpc)));assert.deepEqual(hits,[a,b,b]);
-});
+  upstreams.set(origins[a],returning);
+  assert.equal(await callCore(wpc),b);assert.deepEqual(hits,[a,b,b]);
+  if(sharedIssuer){
+    revoked.add(jti);assert.equal(await callGateway(),401);revoked.clear();
+    revocationsUpdatedAt=now-301000;assert.equal(await callGateway(),503);
+    revocationsUpdatedAt=now;
+  }
+  reachable=false;assert.ok([503,'closed'].includes(await callCore(wpc)));assert.deepEqual(hits,[a,b,b]);
+}
+
+test('real signed journal, autonomous supervisors and Router local dispatch: Mac expiry, WPC takeover, Mac rejoin',{skip:process.platform==='win32'},t=>runTakeover(t));
+test('fixed public OAuth credential survives actual Router Core replacement; local grants, revocations and stale Core fail closed',{skip:process.platform==='win32'},t=>runTakeover(t,true));
