@@ -124,6 +124,10 @@ async function routeMcpRequest(req, res, config, runtime) {
   try {
     payload = JSON.parse(body.toString("utf8"));
   } catch {
+    if (config.dceRequestGuard) {
+      sendJson(res, 400, { error: "invalid_mcp_request" });
+      return true;
+    }
     return false;
   }
 
@@ -134,6 +138,10 @@ async function routeMcpRequest(req, res, config, runtime) {
       sendJson(res, 401, { error: "unauthorized" });
       return true;
     }
+    if (config.dceRequestGuard && await config.dceRequestGuard() !== true) {
+      sendJson(res, 503, { error: "core_authority_unavailable" });
+      return true;
+    }
     const data = deviceSnapshot(runtime, await probeBackend(config));
     sendJson(res, 200, {
       jsonrpc: "2.0", id: payload.id,
@@ -142,15 +150,25 @@ async function routeMcpRequest(req, res, config, runtime) {
     return true;
   }
 
-  await runtime.peerMesh?.recoverBindings(payload);
+  if (!config.dceRequestGuard) await runtime.peerMesh?.recoverBindings(payload);
 
   const decision = decideMcpRoute(payload, runtime);
   const routedPayload = rewriteMcpRequest(payload, decision);
   const forwardedBody = routedPayload === payload ? body : Buffer.from(JSON.stringify(routedPayload));
   let response;
   if (decision.deviceId === runtime.localDeviceId) {
+    if (config.dceRequestGuard && await config.dceRequestGuard() !== true) {
+      sendJson(res, 503, { error: "core_authority_unavailable" });
+      return true;
+    }
     response = await bufferedRequest(config, req, forwardedBody);
   } else {
+    if (config.dceRequestGuard) {
+      // Distributed dispatch requires durable target start fencing and
+      // migrated member credentials, neither granted by a leader lease.
+      sendJson(res, 403, { error: "dce_remote_execution_not_enabled" });
+      return true;
+    }
     const authorized = await validateOuterAuthorization(config, req);
     if (!authorized) {
       sendJson(res, 401, { error: "unauthorized" });
@@ -764,8 +782,29 @@ async function handleAgentRoute(req, res, runtime) {
 }
 
 export function createRouterServer(config = loadConfig(), runtime = null) {
+  if (config.dceRequestGuard !== undefined &&
+      (typeof config.dceRequestGuard !== "function" || !runtime ||
+       config.listenHost !== "127.0.0.1")) {
+    throw new Error("Explicit loopback DCE request guard and Router runtime required");
+  }
   const usage = new TrafficUsage({ stateDir: runtime?.stateDir || config.stateDir, persist: Boolean(runtime?.stateDir || config.stateDir) });
   const server = http.createServer(async (req, res) => {
+    if (config.dceRequestGuard) {
+      let permitted = false;
+      try { permitted = await config.dceRequestGuard() === true; } catch {}
+      if (!permitted) {
+        sendJson(res, 503, { error: "core_authority_unavailable" });
+        return;
+      }
+      // Only existing MCP dispatch and health are in this initial gated
+      // execution adapter. Legacy membership/admin mutation remains disabled
+      // until migration and replication have their own live authority gate.
+      if (!((req.method === "POST" && req.url === "/mcp") ||
+          (req.method === "GET" && req.url === "/_codassol/health"))) {
+        sendJson(res, 403, { error: "dce_route_not_enabled" });
+        return;
+      }
+    }
     if(runtime?.privateState?.witnessRequired){
       let permitted=false;
       try {
