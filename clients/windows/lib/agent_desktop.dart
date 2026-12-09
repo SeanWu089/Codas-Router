@@ -18,6 +18,96 @@ import 'network_onboarding.dart';
 
 import 'package:codas_network_view/network_overview.dart';
 
+// Uses only the locally paired Agent credential; never an admin token.
+// This is display data, not election proof or a remote execution grant.
+class LiveNetworkPanel extends StatefulWidget {
+  const LiveNetworkPanel({
+    super.key,
+    required this.model,
+    required this.dceActive,
+  });
+  final AgentModel model;
+  final bool dceActive;
+  @override
+  State<LiveNetworkPanel> createState() => _LiveNetworkPanelState();
+}
+
+class _LiveNetworkPanelState extends State<LiveNetworkPanel> {
+  NetworkOverview? _snapshot;
+  Timer? _poll;
+  bool _busy = false;
+  @override
+  void initState() {
+    super.initState();
+    unawaited(_refresh());
+    _poll = Timer.periodic(
+      const Duration(seconds: 5),
+      (_) => unawaited(_refresh()),
+    );
+  }
+
+  @override
+  void dispose() {
+    _poll?.cancel();
+    super.dispose();
+  }
+
+  Future<void> _refresh() async {
+    if (_busy || !mounted || !Platform.isWindows || widget.dceActive) return;
+    _busy = true;
+    final client = HttpClient()..connectionTimeout = const Duration(seconds: 4);
+    try {
+      final base = Platform.environment['LOCALAPPDATA'];
+      if (base == null || !widget.model.paired) throw StateError('unpaired');
+      final config = jsonDecode(
+        await File('$base\\CodasWindowsAgent\\state-v3\\agent.json')
+            .readAsString(),
+      );
+      if (config is! Map ||
+          config['agentToken'] is! String ||
+          config['device'] is! Map) {
+        throw StateError('invalid profile');
+      }
+      final origin = validateCoordinatorOrigin(widget.model.endpoint);
+      if (validateCoordinatorOrigin(config['routerUrl'] as String) != origin) {
+        throw StateError('origin mismatch');
+      }
+      final req = await client
+          .getUrl(Uri.parse('$origin/_codassol/agent/network-view'))
+          .timeout(const Duration(seconds: 5));
+      req.followRedirects = false;
+      req.headers.set(
+        HttpHeaders.authorizationHeader,
+        'Bearer ${config['agentToken']}',
+      );
+      final response = await req.close().timeout(const Duration(seconds: 5));
+      if (response.statusCode != 200) throw StateError('view unavailable');
+      final data = <int>[];
+      await for (final chunk in response.timeout(const Duration(seconds: 5))) {
+        if (data.length + chunk.length > 256 * 1024) {
+          throw StateError('view too large');
+        }
+        data.addAll(chunk);
+      }
+      final next = NetworkOverview.parse(jsonDecode(utf8.decode(data)));
+      if (next == null || next.localId != config['device']['id']) {
+        throw StateError('unverified view');
+      }
+      if (mounted && !widget.dceActive) setState(() => _snapshot = next);
+    } catch (_) {
+      if (mounted) setState(() => _snapshot = _snapshot?.stale());
+    } finally {
+      client.close(force: true);
+      _busy = false;
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) => NetworkOverviewPanel(
+    view: widget.dceActive ? widget.model.networkView : _snapshot,
+  );
+}
+
 class AgentModel extends ChangeNotifier {
   AgentModel({bool loadLocalProfile = true}) {
     if (loadLocalProfile) unawaited(_loadProfile());
@@ -348,13 +438,17 @@ Future<void> publishLocalDebugService() async {
   try {
     for (var i = 0; i < 40; i++) {
       final uri = (await developer.Service.getInfo()).serverUri;
-      if (uri != null && uri.scheme == 'http' &&
+      if (uri != null &&
+          uri.scheme == 'http' &&
           ['127.0.0.1', 'localhost', '::1'].contains(uri.host) &&
-          uri.hasPort && uri.path.length > 1) {
+          uri.hasPort &&
+          uri.path.length > 1) {
         final dir = Directory('$base\\CodasWindowsAgent');
         await dir.create(recursive: true);
         await File('${dir.path}\\debug-vm-service.json').writeAsString(
-          jsonEncode({'pid': pid, 'uri': uri.toString()}), flush: true);
+          jsonEncode({'pid': pid, 'uri': uri.toString()}),
+          flush: true,
+        );
         return;
       }
       await Future<void>.delayed(const Duration(milliseconds: 250));
@@ -440,7 +534,6 @@ class _AgentPageState extends State<AgentPage>
   Timer? _candidatePoll;
   bool _candidateBusy = false;
   String? _candidateRole;
-  int? _candidateEpoch;
   bool get nativeTray =>
       widget.trayChannel != null ||
       (Platform.isWindows && widget.model == null);
@@ -607,13 +700,11 @@ class _AgentPageState extends State<AgentPage>
             value['coreRunning'] == true &&
             value['coreEpoch'] is int;
         _candidateRole = verified ? 'core' : 'non-core';
-        _candidateEpoch = verified ? value['coreEpoch'] as int : null;
       });
     } catch (_) {
       if (mounted) {
         setState(() {
           _candidateRole = 'recovering';
-          _candidateEpoch = null;
         });
       }
     } finally {
@@ -1016,7 +1107,13 @@ class _AgentPageState extends State<AgentPage>
             textAlign: TextAlign.center,
             style: const TextStyle(color: art.codasMuted, fontSize: 14),
           ),
-          if (compact) const SizedBox(height: 22) else const Spacer(flex: 2),
+          Center(
+            child: TextButton(
+              onPressed: () => navigate(AgentPanelPage.network),
+              child: const Text('设备详情'),
+            ),
+          ),
+          if (compact) const SizedBox(height: 10) else const Spacer(flex: 2),
           accessCard(),
           if (model.approval != null) ...[
             const SizedBox(height: 10),
@@ -1249,10 +1346,7 @@ class _AgentPageState extends State<AgentPage>
               minLines: 2,
               maxLines: 6,
               style: const TextStyle(fontSize: 12),
-              decoration: inputDecoration(
-                '授权工作目录（每行一个）',
-                hint: r'E:\Projects',
-              ),
+              decoration: inputDecoration('授权工作目录（每行一个）', hint: r'E:\Projects'),
             ),
             if (!model.paired) ...[
               const SizedBox(height: 14),
@@ -1283,8 +1377,10 @@ class _AgentPageState extends State<AgentPage>
     ]),
     const SizedBox(height: 12),
     if (model.paired) ...[
-      Text('关闭访问后可增删或修改目录，再应用并连接。设备身份和配对信息保持不变。',
-        style: const TextStyle(color: art.codasMuted, fontSize: 12)),
+      Text(
+        '关闭访问后可增删或修改目录，再应用并连接。设备身份和配对信息保持不变。',
+        style: const TextStyle(color: art.codasMuted, fontSize: 12),
+      ),
       const SizedBox(height: 8),
       FilledButton(
         onPressed: _toggleBusy ? null : () => toggle(!model.enabled),
@@ -1384,7 +1480,7 @@ class _AgentPageState extends State<AgentPage>
     const SizedBox(height: 20),
     section('应用信息', [
       info('平台', 'Windows'),
-      info('版本', '0.2.0-rc.8 candidate'),
+      info('版本', '0.2.0-rc.9 Debug'),
       info('运行方式', '托盘面板'),
     ]),
     const SizedBox(height: 18),
@@ -1408,30 +1504,10 @@ class _AgentPageState extends State<AgentPage>
                 Expanded(
                   child: switch (page) {
                     AgentPanelPage.home => homeBody(),
-                    AgentPanelPage.network =>
-                      _candidateRole == null
-                          ? NetworkOverviewPanel(view: model.networkView)
-                          : Column(
-                              crossAxisAlignment: CrossAxisAlignment.start,
-                              children: [
-                                Text(
-                                  _candidateRole == 'core'
-                                      ? 'Core'
-                                      : 'Non-Core',
-                                  style: const TextStyle(
-                                    fontSize: 22,
-                                    fontWeight: FontWeight.w700,
-                                  ),
-                                ),
-                                const Text('自动接管 · 独立成员服务'),
-                                if (_candidateEpoch != null)
-                                  Text('Epoch: $_candidateEpoch'),
-                                const SizedBox(height: 12),
-                                Expanded(
-                                  child: NetworkOverviewPanel(view: null),
-                                ),
-                              ],
-                            ),
+                    AgentPanelPage.network => LiveNetworkPanel(
+                      model: model,
+                      dceActive: _candidateRole != null,
+                    ),
                     AgentPanelPage.settings => settingsBody(),
                     AgentPanelPage.config => configBody(),
                     AgentPanelPage.diagnostics => diagnosticsBody(),
