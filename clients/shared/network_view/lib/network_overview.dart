@@ -130,15 +130,24 @@ const _ink = Color(0xff1b1c1a),
     _paper = Color(0xfff6f6f2);
 
 class NetworkOverviewPanel extends StatefulWidget {
-  const NetworkOverviewPanel({super.key, required this.view});
+  const NetworkOverviewPanel({
+    super.key,
+    required this.view,
+    this.compact = false,
+    this.showPlatform = true,
+    this.order,
+  });
   final NetworkOverview? view;
+  final bool compact, showPlatform;
+  final List<String>? order;
   @override
   State<NetworkOverviewPanel> createState() => _NetworkOverviewPanelState();
 }
 
 class _NetworkOverviewPanelState extends State<NetworkOverviewPanel> {
   NetworkOverview? get view => widget.view;
-  final List<String> _order = [];
+  final List<String> _localOrder = [];
+  List<String> get _order => widget.order ?? _localOrder;
 
   List<NetworkDevice> orderedOthers(NetworkOverview? v) {
     final rows =
@@ -263,17 +272,20 @@ class _NetworkOverviewPanelState extends State<NetworkOverviewPanel> {
       NetworkPresence.unknown => 'Unknown',
     };
     return Padding(
-      padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
+      padding: EdgeInsets.symmetric(
+        horizontal: 12,
+        vertical: widget.compact ? 5 : 10,
+      ),
       child: Row(
         children: [
           Container(
-            width: 37,
-            height: 37,
+            width: widget.compact ? 32 : 37,
+            height: widget.compact ? 32 : 37,
             decoration: BoxDecoration(
               color: _paper,
               borderRadius: BorderRadius.circular(10),
             ),
-            child: Icon(d.icon, size: 23, color: _ink),
+            child: Icon(d.icon, size: widget.compact ? 20 : 23, color: _ink),
           ),
           const SizedBox(width: 10),
           Expanded(
@@ -291,28 +303,31 @@ class _NetworkOverviewPanelState extends State<NetworkOverviewPanel> {
                     color: _ink,
                   ),
                 ),
-                const SizedBox(height: 3),
-                Row(
-                  children: [
-                    Flexible(
-                      child: Text(
-                        d.platformLabel,
-                        style: const TextStyle(fontSize: 11, color: _muted),
-                      ),
-                    ),
-                    if (core) ...[
-                      const Text(' · ', style: TextStyle(color: _muted)),
-                      const Text(
-                        'Core',
-                        style: TextStyle(
-                          fontSize: 11,
-                          fontWeight: FontWeight.w700,
-                          color: _red,
+                if (widget.showPlatform || core) const SizedBox(height: 2),
+                if (widget.showPlatform || core)
+                  Row(
+                    children: [
+                      if (widget.showPlatform)
+                        Flexible(
+                          child: Text(
+                            d.platformLabel,
+                            style: const TextStyle(fontSize: 11, color: _muted),
+                          ),
                         ),
-                      ),
+                      if (core) ...[
+                        if (widget.showPlatform)
+                          const Text(' · ', style: TextStyle(color: _muted)),
+                        const Text(
+                          'Core',
+                          style: TextStyle(
+                            fontSize: 11,
+                            fontWeight: FontWeight.w700,
+                            color: _red,
+                          ),
+                        ),
+                      ],
                     ],
-                  ],
-                ),
+                  ),
               ],
             ),
           ),
@@ -343,9 +358,14 @@ class _NetworkOverviewPanelState extends State<NetworkOverviewPanel> {
           child: Column(
             crossAxisAlignment: CrossAxisAlignment.stretch,
             children: [
-              const SizedBox(height: 12),
+              SizedBox(height: widget.compact ? 3 : 12),
               Container(
-                padding: const EdgeInsets.fromLTRB(16, 13, 16, 13),
+                padding: EdgeInsets.fromLTRB(
+                  14,
+                  widget.compact ? 10 : 13,
+                  14,
+                  widget.compact ? 10 : 13,
+                ),
                 decoration: BoxDecoration(
                   color: _ink,
                   borderRadius: BorderRadius.circular(18),
@@ -411,8 +431,8 @@ class _NetworkOverviewPanelState extends State<NetworkOverviewPanel> {
                         ),
                         const SizedBox(width: 8),
                         SizedBox(
-                          width: 112,
-                          height: 92,
+                          width: widget.compact ? 92 : 112,
+                          height: widget.compact ? 75 : 92,
                           child: _NetworkTriangleMotion(
                             active: core != null,
                             localCore: core != null && core.id == v!.localId,
@@ -477,9 +497,9 @@ class _NetworkOverviewPanelState extends State<NetworkOverviewPanel> {
                   ],
                 ),
               ),
-              const SizedBox(height: 20),
+              SizedBox(height: widget.compact ? 12 : 20),
               label('THIS DEVICE'),
-              const SizedBox(height: 8),
+              SizedBox(height: widget.compact ? 5 : 8),
               if (local != null)
                 card([device(local)])
               else
@@ -487,7 +507,7 @@ class _NetworkOverviewPanelState extends State<NetworkOverviewPanel> {
                   'No verified device snapshot',
                   style: TextStyle(color: _muted, fontSize: 13),
                 ),
-              const SizedBox(height: 18),
+              SizedBox(height: widget.compact ? 10 : 18),
               Row(
                 children: [
                   label('OTHER DEVICES'),
@@ -503,7 +523,7 @@ class _NetworkOverviewPanelState extends State<NetworkOverviewPanel> {
                     ),
                 ],
               ),
-              const SizedBox(height: 8),
+              SizedBox(height: widget.compact ? 5 : 8),
             ],
           ),
         ),
