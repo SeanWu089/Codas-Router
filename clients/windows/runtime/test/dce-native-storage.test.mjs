@@ -1,0 +1,38 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import {mkdtemp,rm,readFile} from 'node:fs/promises';
+import {execFileSync} from 'node:child_process';
+import path from 'node:path';
+import {randomBytes} from 'node:crypto';
+import {createWindowsPrivateDirectoryAdapter} from '../network-state-acl.mjs';
+import {newNetworkIdentity} from '../../../../src/network-identity.js';
+import {newDceRecoveryKeyPair} from '../../../../src/dce-recovery-envelope.js';
+import {newDceOwnerSigningKeys,approveDceJournalRevision} from '../../../../src/dce-journal-approval.js';
+import {createDceLocalReplica} from '../../../../src/dce-local-replica.js';
+import {openDceObservationFloor} from '../../../../src/dce-observation-floor.js';
+
+test('native Windows DCE private replica and epoch floor survive reopen and refuse unsafe ACLs',{skip:process.platform!=='win32',timeout:180000},async t=>{
+  const root=await mkdtemp(path.join(process.cwd(),'dce-acl-fixture-'));t.after(()=>rm(root,{recursive:true,force:true}));
+  const environment={...process.env,LOCALAPPDATA:root};
+  const verifyPrivateDirectory=createWindowsPrivateDirectoryAdapter({environment,appFolder:'CodasWindowsNetworkPreview',batchRead:true});
+  const directory=path.join(root,'CodasWindowsNetworkPreview','network-v2');
+  await verifyPrivateDirectory(directory,{create:true});
+  const net=newNetworkIdentity(),identity={networkId:net.networkId,ownerId:net.ownerId,nodeId:net.coreNodeId},owner=newDceOwnerSigningKeys(),keys=newDceRecoveryKeyPair();
+  const ledger={version:2,networkId:net.networkId,ownerId:net.ownerId,revision:1,nodes:[{nodeId:net.coreNodeId,label:'Synthetic fixture',platform:'win32',credentialHash:randomBytes(32).toString('base64url'),coreAllowed:true,revoked:false}]};
+  const packet=approveDceJournalRevision({ledger,recipientPublicKeys:{[net.coreNodeId]:keys.publicKey},ownerPrivateKey:owner.privateKey});
+  const config={directory,identity,ownerPublicKey:owner.publicKey,localPrivateKey:keys.privateKey,verifyPrivateDirectory};
+  assert.throws(()=>createDceLocalReplica({...config,verifyPrivateDirectory:undefined}),/adapter required/);
+  await assert.rejects(openDceObservationFloor({directory,identity}),/adapter required/);
+  const replica=createDceLocalReplica(config),receipt=await replica.accept(packet);
+  assert.equal(receipt.durable,true);
+  assert.deepEqual(await createDceLocalReplica(config).load(receipt.revision,receipt.digest),ledger);
+  const floor=await openDceObservationFloor({...config,initialize:true});
+  const status={protocol:2,networkId:net.networkId,ownerId:net.ownerId,epoch:3,latest:{revision:receipt.revision,digest:receipt.digest}};
+  await floor.observe(status);
+  const reopened=await openDceObservationFloor(config);assert.equal((await reopened.load()).epoch,3);
+  await assert.rejects(reopened.observe({...status,epoch:2}),/rollback refused/);
+  const file=path.join(directory,'dce-revision-1.json'),before=await readFile(file,'utf8');
+  execFileSync(path.join(process.env.SystemRoot,'System32','icacls.exe'),[file,'/grant','*S-1-5-32-545:R'],{windowsHide:true,stdio:'ignore'});
+  await assert.rejects(replica.load(receipt.revision,receipt.digest),/PRIVATE_STATE_ACL_REQUIRED/);
+  assert.equal(await readFile(file,'utf8'),before,'never repair or overwrite an unsafe existing file');
+});

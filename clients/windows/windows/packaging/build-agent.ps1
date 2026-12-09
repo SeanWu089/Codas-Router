@@ -1,3 +1,4 @@
+param([switch]$NetworkOnboardingPreview)
 $ErrorActionPreference = 'Stop'
 $root = (Resolve-Path (Join-Path $PSScriptRoot '..\..')).Path
 Push-Location $root
@@ -9,7 +10,9 @@ try {
     if ($LASTEXITCODE -ne 0) { throw 'flutter analyze failed' }
     & $flutter test
     if ($LASTEXITCODE -ne 0) { throw 'flutter test failed' }
-    & $flutter build windows --release --target lib/agent_desktop.dart --build-name 0.2.0 --build-number 8
+    $buildNumber = if ($NetworkOnboardingPreview) { 9 } else { 10 }
+    $previewArgs = if ($NetworkOnboardingPreview) { @('--dart-define=CODAS_NETWORK_ONBOARDING=true') } else { @() }
+    & $flutter build windows --release --target lib/agent_desktop.dart --build-name 0.2.0 --build-number $buildNumber @previewArgs
     if ($LASTEXITCODE -ne 0) { throw 'Windows build failed' }
 
     $release = Join-Path $root 'build\windows\x64\runner\Release'
@@ -61,6 +64,19 @@ try {
         Copy-Item (Join-Path $root "runtime\$file") $runtime
     }
     Copy-Item (Join-Path $root 'runtime\core') $runtime -Recurse
+    & {
+        $repo = (Resolve-Path (Join-Path $root '..\..')).Path
+        & $node (Join-Path $repo 'scripts\windows\stage-network-router.mjs') (Join-Path $runtime 'network-router')
+        if ($LASTEXITCODE -ne 0) { throw 'Network Router staging failed' }
+        foreach ($file in @('network-onboarding-worker.mjs','network-state-acl.mjs')) {
+            Copy-Item (Join-Path $root "runtime\$file") $runtime
+        }
+        Push-Location $repo
+        try {
+            & $node --test test/network-onboarding.test.js test/onboarding-controller.test.js test/network-router-staging.test.js test/network-ingress.test.js test/network-presence.test.js test/network-directory-grant.test.js test/dce-desktop-candidate.test.js clients/windows/runtime/test/network-state-acl.test.mjs clients/windows/runtime/test/network-native-integration.test.mjs
+            if ($LASTEXITCODE -ne 0) { throw 'Network onboarding contract failed' }
+        } finally { Pop-Location }
+    }
     New-Item -ItemType Directory (Join-Path $runtime 'node_modules') | Out-Null
     Copy-Item (Join-Path $root 'runtime\node_modules\jsonc-parser') (Join-Path $runtime 'node_modules') -Recurse
     $vendor = $env:CODAS_BACKEND_VENDOR
@@ -70,11 +86,13 @@ try {
     Copy-Item (Join-Path $vendor 'devspace') $runtime -Recurse
     if ((Get-FileHash (Join-Path $runtime 'devspace\node_modules\@waishnav\devspace\dist\cli.js') -Algorithm SHA256).Hash -ne '6028e1940c3fb728b270cb384f4f617b50fbf60e87783cf0c971d97b15c02ff5') { throw 'DevSpace CLI pin mismatch' }
     if ((Get-FileHash (Join-Path $runtime 'devspace\node_modules\better-sqlite3\build\Release\better_sqlite3.node') -Algorithm SHA256).Hash -ne 'c4b95a94a963258a9ef41b12fd3bb86f0b08a2ac5c5b499fe94de57a5443682d') { throw 'SQLite native binary pin mismatch' }
-    if (Get-ChildItem $runtime -File | Where-Object { $_.Name -in @('agent.json','auth.json','profile.json') }) {
+    if (Get-ChildItem $runtime -File -Recurse | Where-Object { $_.Name -in @('agent.json','auth.json','profile.json','router.json','devices.json','bindings.json','core-active.lock','dce-client.private.json','dce-observation.json') }) {
         throw 'Disallowed runtime state in package'
     }
     $manifest = [ordered]@{
-        version = '0.2.0-rc.8'
+        version = $(if ($NetworkOnboardingPreview) { '0.2.0-network-preview.1' } else { '0.2.0-rc.9' })
+        networkOnboardingPreview = [bool]$NetworkOnboardingPreview
+        dceCandidate = 'owner-provisioned membership-only; no legacy state migration'
         ingress = 'user-selected validated HTTPS origin; SSE only'
         coreSource = 'd67b37b069725b29c4bc829860c9bb33a590715f'
         coreAdapter = 'explicit local session grant, existing tool allowlist, stop guard and redirect rejection'
@@ -83,7 +101,7 @@ try {
         devspaceVersion = '1.1.0-beta.4'
         devspaceProfile = 'Codas Workspace Lite'
         devspaceVendorSource = 'a9c8e888b3c82491e892b7d428f05660ae4717e4'
-        privateState = 'state-v3'
+        privateState = $(if ($NetworkOnboardingPreview) { 'CodasWindowsNetworkPreview/network-v2' } else { 'state-v3' })
         backendPort = 29676
         startupTask = $false
     }
@@ -93,9 +111,11 @@ try {
     if (-not $compiler -or -not (Test-Path -LiteralPath $compiler)) { throw 'Pinned Inno Setup 7 compiler required' }
     $longest = Get-ChildItem -LiteralPath $release -File -Recurse | Sort-Object { $_.FullName.Length } -Descending | Select-Object -First 1
     Write-Host "Longest canonical input path: $($longest.FullName.Length) characters"
-    & $compiler (Join-Path $PSScriptRoot 'CodasWindowsAgent.iss')
+    $compilerArgs = if ($NetworkOnboardingPreview) { @('/DNetworkOnboardingPreview=1') } else { @() }
+    & $compiler @compilerArgs (Join-Path $PSScriptRoot 'CodasWindowsAgent.iss')
     if ($LASTEXITCODE -ne 0) { throw 'Installer compilation failed' }
-    $installer = Join-Path $root 'dist\Codas-Windows-Agent-0.2.0-rc.8-x64-Setup.exe'
+    $installerName = if ($NetworkOnboardingPreview) { 'Codas-Windows-Network-0.2.0-preview.1-x64-Setup.exe' } else { 'Codas-Windows-Agent-0.2.0-rc.9-x64-Setup.exe' }
+    $installer = Join-Path $root ('dist\'+$installerName)
     if (-not (Test-Path $installer)) { throw 'Installer output missing' }
     $hash = (Get-FileHash $installer -Algorithm SHA256).Hash.ToLowerInvariant()
     "$hash  $(Split-Path $installer -Leaf)" | Set-Content -Encoding ascii "$installer.sha256"

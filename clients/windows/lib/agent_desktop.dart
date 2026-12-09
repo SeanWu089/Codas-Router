@@ -12,6 +12,9 @@ import 'device_painter.dart' as art;
 import 'main.dart' as shared;
 import 'agent_network.dart';
 import 'core_device_info.dart';
+import 'network_onboarding.dart';
+
+import 'package:codas_network_view/network_overview.dart';
 
 class AgentModel extends ChangeNotifier {
   AgentModel({bool loadLocalProfile = true}) {
@@ -29,6 +32,8 @@ class AgentModel extends ChangeNotifier {
   bool disposed = false;
   Map<String, dynamic>? approval;
   CoreDisplayDevice? _coreDevice;
+  NetworkOverview? networkView;
+  Timer? _networkViewExpiry;
   CoreDisplayDevice? get coreDevice => connected ? _coreDevice : null;
   Process? _worker;
   int _generation = 0;
@@ -171,6 +176,20 @@ class AgentModel extends ChangeNotifier {
 
   void receive(Map<String, dynamic> message) {
     switch (message['type']) {
+      case 'networkView':
+        _networkViewExpiry?.cancel();
+        final next = NetworkOverview.parse(message['value']);
+        if (next != null &&
+            (networkView == null || next.epoch >= networkView!.epoch)) {
+          networkView = next;
+          _networkViewExpiry = Timer(const Duration(seconds: 20), () {
+            networkView = networkView?.stale();
+            changed();
+          });
+        } else {
+          networkView = networkView?.stale();
+        }
+        break;
       case 'state':
         final value = message['value'];
         if ([
@@ -187,7 +206,8 @@ class AgentModel extends ChangeNotifier {
         }
         break;
       case 'paired':
-        if (message['endpoint'] == endpoint && endpoint.isNotEmpty &&
+        if (message['endpoint'] == endpoint &&
+            endpoint.isNotEmpty &&
             message['workspace'] is String) {
           paired = true;
           endpoint = message['endpoint'] as String;
@@ -297,6 +317,7 @@ class AgentModel extends ChangeNotifier {
   @override
   void dispose() {
     disposed = true;
+    _networkViewExpiry?.cancel();
     ++_generation;
     final worker = _worker;
     _worker = null;
@@ -340,12 +361,24 @@ class AgentDesktop extends StatelessWidget {
       ),
       splashFactory: NoSplash.splashFactory,
     ),
-    home: AgentPage(model: model, trayChannel: trayChannel),
+    home:
+        const bool.fromEnvironment('CODAS_NETWORK_ONBOARDING') &&
+            Platform.isWindows &&
+            model == null &&
+            trayChannel == null
+        ? NetworkOnboardingPage(
+            bridge: NativeOnboardingBridge(),
+            legacyBuilder: (_) => const AgentPage(),
+            nativeTray: true,
+            allowLegacy: false,
+          )
+        : AgentPage(model: model, trayChannel: trayChannel),
   );
 }
 
 enum AgentPanelPage {
   home,
+  network,
   settings,
   config,
   diagnostics,
@@ -372,6 +405,11 @@ class _AgentPageState extends State<AgentPage>
   AgentPanelPage detailParent = AgentPanelPage.settings;
   bool _exitBusy = false;
   bool _toggleBusy = false;
+  NativeOnboardingBridge? _candidateBridge;
+  Timer? _candidatePoll;
+  bool _candidateBusy = false;
+  String? _candidateRole;
+  int? _candidateEpoch;
   bool get nativeTray =>
       widget.trayChannel != null ||
       (Platform.isWindows && widget.model == null);
@@ -460,6 +498,13 @@ class _AgentPageState extends State<AgentPage>
             .showSnackBar(const SnackBar(content: Text('尚未确认访问服务停止，未退出。请重试。')));
         return;
       }
+      _candidatePoll?.cancel();
+      try {
+        await _candidateBridge?.close();
+      } catch (_) {
+        if (mounted) setState(() => _candidateRole = 'recovering');
+        return;
+      }
       if (nativeTray) {
         await _syncTray();
         await tray.invokeMethod<void>('exitApproved');
@@ -496,6 +541,51 @@ class _AgentPageState extends State<AgentPage>
     }
     model.addListener(update);
     update();
+    if (Platform.isWindows && widget.model == null) {
+      unawaited(_startCandidate());
+    }
+  }
+
+  Future<void> _startCandidate() async {
+    final base = Platform.environment['LOCALAPPDATA'];
+    if (base == null) return;
+    final profile = File(
+      '$base\\CodasWindowsNetworkPreview\\network-v2\\dce-client.private.json',
+    );
+    if (!await profile.exists() || !mounted || _exitBusy) return;
+    _candidateBridge = NativeOnboardingBridge();
+    setState(() => _candidateRole = 'recovering');
+    _candidatePoll = Timer.periodic(
+      const Duration(seconds: 3),
+      (_) => unawaited(_pollCandidate()),
+    );
+    await _pollCandidate();
+  }
+
+  Future<void> _pollCandidate() async {
+    if (!mounted || _exitBusy || _candidateBusy || _candidateBridge == null)
+      return;
+    _candidateBusy = true;
+    try {
+      final value = await _candidateBridge!.call({'type': 'liveStatus'});
+      if (!mounted || _exitBusy) return;
+      setState(() {
+        final verified =
+            value['mode'] == 'dce' &&
+            value['coreRunning'] == true &&
+            value['coreEpoch'] is int;
+        _candidateRole = verified ? 'core' : 'non-core';
+        _candidateEpoch = verified ? value['coreEpoch'] as int : null;
+      });
+    } catch (_) {
+      if (mounted)
+        setState(() {
+          _candidateRole = 'recovering';
+          _candidateEpoch = null;
+        });
+    } finally {
+      _candidateBusy = false;
+    }
   }
 
   void update() {
@@ -517,6 +607,11 @@ class _AgentPageState extends State<AgentPage>
 
   @override
   void dispose() {
+    _candidatePoll?.cancel();
+    unawaited(
+      _candidateBridge?.close().catchError((Object _) {}) ??
+          Future<void>.value(),
+    );
     if (nativeTray) tray.setMethodCallHandler(null);
     model.removeListener(update);
     if (widget.model == null) model.dispose();
@@ -548,9 +643,8 @@ class _AgentPageState extends State<AgentPage>
       origin = validateCoordinatorOrigin(endpoint.text);
     } on StateError {
       navigate(AgentPanelPage.config);
-      ScaffoldMessenger.of(context).showSnackBar(
-        const SnackBar(content: Text('请填写可信的 HTTPS Core 地址')),
-      );
+      ScaffoldMessenger.of(context)
+          .showSnackBar(const SnackBar(content: Text('请填写可信的 HTTPS Core 地址')));
       return;
     }
     final workspace = root.text.trim();
@@ -639,6 +733,7 @@ class _AgentPageState extends State<AgentPage>
 
   String get pageTitle => switch (page) {
     AgentPanelPage.home => '',
+    AgentPanelPage.network => 'Your network',
     AgentPanelPage.settings => '设置',
     AgentPanelPage.config => '连接配置',
     AgentPanelPage.diagnostics => '连接诊断',
@@ -1004,14 +1099,40 @@ class _AgentPageState extends State<AgentPage>
   );
 
   Widget settingsBody() => pageList([
-    const Text('当前设备', style: TextStyle(fontSize: 12, color: art.codasMuted)),
-    const SizedBox(height: 7),
-    Text(
-      localName,
-      style: const TextStyle(fontSize: 23, fontWeight: FontWeight.w700),
+    Row(
+      children: [
+        Expanded(
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              const Text(
+                '当前设备',
+                style: TextStyle(fontSize: 12, color: art.codasMuted),
+              ),
+              const SizedBox(height: 7),
+              Text(
+                localName,
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+                style: const TextStyle(
+                  fontSize: 23,
+                  fontWeight: FontWeight.w700,
+                ),
+              ),
+              const SizedBox(height: 6),
+              Text(
+                title,
+                style: const TextStyle(fontSize: 13, color: art.codasMuted),
+              ),
+            ],
+          ),
+        ),
+        TextButton(
+          onPressed: () => navigate(AgentPanelPage.network),
+          child: const Text('设备详情'),
+        ),
+      ],
     ),
-    const SizedBox(height: 6),
-    Text(title, style: const TextStyle(fontSize: 13, color: art.codasMuted)),
     const SizedBox(height: 24),
     section('连接与访问', [
       setting(
@@ -1079,7 +1200,10 @@ class _AgentPageState extends State<AgentPage>
               autocorrect: false,
               enableSuggestions: false,
               style: const TextStyle(fontSize: 12),
-              decoration: inputDecoration('Core HTTPS 地址', hint: 'https://core.example.com'),
+              decoration: inputDecoration(
+                'Core HTTPS 地址',
+                hint: 'https://core.example.com',
+              ),
             ),
             const SizedBox(height: 14),
             TextField(
@@ -1238,6 +1362,30 @@ class _AgentPageState extends State<AgentPage>
                 Expanded(
                   child: switch (page) {
                     AgentPanelPage.home => homeBody(),
+                    AgentPanelPage.network =>
+                      _candidateRole == null
+                          ? NetworkOverviewPanel(view: model.networkView)
+                          : Column(
+                              crossAxisAlignment: CrossAxisAlignment.start,
+                              children: [
+                                Text(
+                                  _candidateRole == 'core'
+                                      ? 'Core'
+                                      : 'Non-Core',
+                                  style: const TextStyle(
+                                    fontSize: 22,
+                                    fontWeight: FontWeight.w700,
+                                  ),
+                                ),
+                                const Text('自动接管 · 独立成员服务'),
+                                if (_candidateEpoch != null)
+                                  Text('Epoch: $_candidateEpoch'),
+                                const SizedBox(height: 12),
+                                Expanded(
+                                  child: NetworkOverviewPanel(view: null),
+                                ),
+                              ],
+                            ),
                     AgentPanelPage.settings => settingsBody(),
                     AgentPanelPage.config => configBody(),
                     AgentPanelPage.diagnostics => diagnosticsBody(),

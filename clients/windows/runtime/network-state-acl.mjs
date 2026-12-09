@@ -1,0 +1,121 @@
+// Native Windows ACL adapter. No .ps1 execution or execution-policy change.
+// icacls performs the grant only on a newly created empty directory;
+// standard read-only Get-Acl/Get-Item cmdlets inspect the actual descriptor.
+// Existing directories and files are never silently repaired.
+import { execFile } from "node:child_process";
+import { promisify } from "node:util";
+import { lstat, mkdir, readdir, realpath } from "node:fs/promises";
+import path from "node:path";
+
+const run = promisify(execFile);
+const equal = (a,b) => path.resolve(a).toLowerCase() === path.resolve(b).toLowerCase();
+const SID = /^S-1-\d+(?:-\d+)+$/;
+function reject() { throw new Error("PRIVATE_STATE_ACL_REQUIRED"); }
+
+// Intentionally support a narrow descriptor subset. Unknown ACE types, rights,
+// flags, owners and untrusted principals fail closed rather than being repaired.
+export function verifyPrivateDescriptor(sddl, sid, { root = false } = {}) {
+  if (!SID.test(sid) || typeof sddl !== "string") reject();
+  const match = /^O:(S-1-\d+(?:-\d+)+)G:[^:]+D:([A-Z]*)(\(.*\))$/.exec(sddl.trim());
+  if (!match || match[1] !== sid || (root && !match[2].includes("P")) ||
+      !/^(?:P|AI|AR)*$/.test(match[2])) reject();
+  const acePattern = /\(([^()]*)\)/g;
+  const aces = [...match[3].matchAll(acePattern)];
+  if (!aces.length || aces.map(a=>a[0]).join("") !== match[3]) reject();
+  let full = false, inheritable = false;
+  const allowed = new Set([sid, "SY", "BA", "S-1-5-18", "S-1-5-32-544"]);
+  for (const [,ace] of aces) {
+    const [type,flags,rights,object,inheritObject,trustee,...extra] = ace.split(";");
+    if (extra.length || type !== "A" || object || inheritObject ||
+        !allowed.has(trustee) || !/^(?:OI|CI|ID|IO|NP)*$/.test(flags) ||
+        !/^(?:FA|0x[0-9a-f]+|(?:FR|FW|FX|RC|SD|WD|WO|GA|GR|GW|GX)+)$/i.test(rights)) reject();
+    if (trustee === sid && /^(?:FA|0x1f01ff)$/i.test(rights) && !flags.includes("IO")) {
+      full = true;
+      if (flags.includes("OI") && flags.includes("CI") && !flags.includes("ID")) inheritable = true;
+    }
+  }
+  if (!full || (root && !inheritable)) reject();
+  return true;
+}
+
+export function createWindowsPrivateDirectoryAdapter({
+  environment = process.env, platform = process.platform, exec = run, appFolder = "CodasWindowsAgent",
+  batchRead = false
+} = {}) {
+  const envValue = name => Object.entries(environment).find(([key]) => key.toLowerCase() === name.toLowerCase())?.[1];
+  const localAppData = envValue("LOCALAPPDATA"), systemRoot = envValue("SystemRoot");
+  if (platform !== "win32" || !localAppData || !systemRoot) reject();
+  const base = path.resolve(localAppData);
+  if (!["CodasWindowsAgent", "CodasWindowsNetworkPreview"].includes(appFolder)) reject();
+  const parent = path.join(base,appFolder);
+  const stateDir = path.join(parent,"network-v2");
+  const system32 = path.join(systemRoot,"System32");
+  const powershell = path.join(system32,"WindowsPowerShell","v1.0","powershell.exe");
+  const invoke = async (program,args,extra={}) => {
+    const {stdout} = await exec(program,args,{windowsHide:true,timeout:8000,maxBuffer:64*1024,
+      env:{...environment,...extra}});
+    return stdout.trim();
+  };
+  const inspect = (file,command) => invoke(powershell,[
+    "-NoLogo","-NoProfile","-NonInteractive","-Command",command
+  ],{CODAS_ACL_QUERY:file});
+  const plain = async (file, directory) => {
+    const stat = await lstat(file);
+    if (stat.isSymbolicLink() || (directory ? !stat.isDirectory() : !stat.isFile()) ||
+        !equal(await realpath(file),file)) reject();
+    // Numeric FileAttributes enum avoids localized output; bit 0x400 is reparse.
+    const attrs = await inspect(file,"(Get-Item -LiteralPath $env:CODAS_ACL_QUERY -Force).Attributes.value__");
+    if (!/^\d+$/.test(attrs) || (Number(attrs) & 1024)) reject();
+  };
+  // DCE calls this read-only path frequently while maintaining a lease.
+  // Batch descriptor and reparse checks into one PowerShell invocation;
+  // retain the same literal-path, ownership, ACE and realpath checks.
+  const verifyBatch = async (sid) => {
+    for(const file of [base,parent,stateDir]){const stat=await lstat(file);if(stat.isSymbolicLink()||!stat.isDirectory()||!equal(await realpath(file),file))reject();}
+    const entries=await readdir(stateDir,{withFileTypes:true});
+    if(entries.length>32||entries.some(entry=>!entry.isFile()))reject();
+    const items=[{file:base,directory:true,acl:false},{file:parent,directory:true,acl:false},
+      {file:stateDir,directory:true,acl:true,root:true},...entries.map(entry=>({file:path.join(stateDir,entry.name),directory:false,acl:true}))];
+    for(const item of items){const stat=await lstat(item.file);if(stat.isSymbolicLink()||(item.directory?!stat.isDirectory():!stat.isFile())||!equal(await realpath(item.file),item.file))reject();}
+    const command="$ErrorActionPreference='Stop'; $items=ConvertFrom-Json -InputObject $env:CODAS_ACL_BATCH; $results=@($items | ForEach-Object { $p=$_.file; $i=Get-Item -LiteralPath $p -Force; $s=if($_.acl){(Get-Acl -LiteralPath $p).Sddl}else{''}; [PSCustomObject]@{file=$p;attributes=[int]$i.Attributes;sddl=$s} }); ConvertTo-Json -InputObject $results -Compress";
+    let results;try{results=JSON.parse(await invoke(powershell,["-NoLogo","-NoProfile","-NonInteractive","-Command",command],{CODAS_ACL_BATCH:JSON.stringify(items)}));}catch{reject();}
+    if(!Array.isArray(results)||results.length!==items.length)reject();
+    for(let i=0;i<items.length;i++){const item=items[i],result=results[i];if(result?.file!==item.file||!Number.isInteger(result.attributes)||(result.attributes&1024))reject();if(item.acl)verifyPrivateDescriptor(result.sddl,sid,{root:item.root===true});}
+  };
+  return async (dir,{create}) => {
+    if (!equal(dir,stateDir)) reject();
+    const identity = await invoke(path.join(system32,"whoami.exe"),["/user","/fo","csv","/nh"]);
+    const sid = /,"(S-1-\d+(?:-\d+)+)"$/.exec(identity)?.[1];
+    if (!sid) reject();
+    if(batchRead===true&&!create){await verifyBatch(sid);return;}
+    await plain(base,true);
+    if (create) await mkdir(parent).catch(e=>{if(e.code!=="EEXIST")throw e;});
+    await plain(parent,true);
+    let created = false;
+    if (create) {
+      try { await mkdir(stateDir); created = true; }
+      catch(e) { if(e.code!=="EEXIST")throw e; }
+    }
+    await plain(stateDir,true);
+    if (created) {
+      // No state has been written; refuse an unexpected pre-existing child.
+      if ((await readdir(stateDir)).length) reject();
+      const icacls=path.join(system32,"icacls.exe");
+      await invoke(icacls,[stateDir,"/grant:r","*"+sid+":(OI)(CI)F","*S-1-5-18:(OI)(CI)F"]);
+      await invoke(icacls,[stateDir,"/inheritance:r"]);
+    }
+    const verify = async (file,root) => {
+      const sddl = await inspect(file,"Get-Acl -LiteralPath $env:CODAS_ACL_QUERY | Select-Object -ExpandProperty Sddl");
+      verifyPrivateDescriptor(sddl,sid,{root});
+    };
+    await verify(stateDir,true);
+    const entries=await readdir(stateDir,{withFileTypes:true});
+    if (entries.length > 32 || (created && entries.length)) reject();
+    for (const entry of entries) {
+      const file=path.join(stateDir,entry.name);
+      if (!entry.isFile()) reject();
+      await plain(file,false);
+      await verify(file,false);
+    }
+  };
+}

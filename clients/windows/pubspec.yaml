@@ -1,7 +1,7 @@
 name: codas_mobile
 description: "A new Flutter project."
 publish_to: 'none'
-version: 0.2.0+8
+version: 0.2.0+10
 
 environment:
   sdk: ^3.13.4
@@ -9,6 +9,8 @@ environment:
 dependencies:
   flutter:
     sdk: flutter
+  codas_network_view:
+    path: ../shared/network_view
 
 dev_dependencies:
   flutter_test:

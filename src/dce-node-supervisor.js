@@ -1,0 +1,70 @@
+import {classifyDceNode} from './dce-node-lifecycle.js';
+import {dceLedgerManifest} from './dce-membership-ledger.js';
+import {createHash,timingSafeEqual} from 'node:crypto';
+
+// Single-process lifecycle reference. No background loop, ingress or
+// execution activation here. Host calls step on startup/reconnect/ticks;
+// request admission must call authorizeRequest, not rely on the last role.
+export function createDceNodeSupervisor({identity,client,replica,floor,localConsent=()=>false,runtimeReady=()=>false,clock=Date.now,renewWithinMs=12000}={}){
+  if(client?.nodeId!==identity?.nodeId||!['request'].every(k=>typeof client?.[k]==='function')||!['load','accept'].every(k=>typeof replica?.[k]==='function')||typeof floor?.observe!=='function'||typeof localConsent!=='function'||typeof runtimeReady!=='function')throw Error('DCE supervisor adapters required');
+  let claim=null,active=null,busy=false,closed=false;
+  const blocked=reason=>({role:'recovering',reason,mayContend:false,mayServe:false});
+  const request=(...args)=>client.request(...args);
+  const ready=()=>localConsent()===true&&runtimeReady()===true;
+  const readStatus=async()=>{const s=await request('status');if(!s)throw Error('Authority unavailable');await floor.observe(s);return s;};
+  const coordinates=m=>({networkId:identity.networkId,ownerId:identity.ownerId,revision:m.revision,digest:m.digest});
+  const matches=(s,c)=>c&&s.leaderNodeId===identity.nodeId&&s.epoch===c.epoch&&c.ownerId===identity.nodeId&&Number.isSafeInteger(c.expiresAt)&&c.expiresAt>clock();
+  const claimShape=c=>c&&c.ownerId===identity.nodeId&&Number.isSafeInteger(c.epoch)&&Number.isSafeInteger(c.expiresAt)&&c.expiresAt>clock()&&typeof c.fencingToken==='string'&&c.fencingToken.length>=32;
+  async function sync(s){const m=s.pending??s.latest;let ledger;
+    try{ledger=await replica.load(m.revision,m.digest);}catch{const packet=await request('fetch-revision');if(!packet||packet.manifest?.revision!==m.revision||packet.manifest?.digest!==m.digest)throw Error('Revision changed during fetch');await replica.accept(packet);ledger=await replica.load(m.revision,m.digest);}
+    const manifest=dceLedgerManifest(ledger);if(manifest.networkId!==identity.networkId||manifest.ownerId!==identity.ownerId||manifest.revision!==m.revision||manifest.digest!==m.digest)throw Error('Replica mismatch');
+    return {ledger,coords:coordinates(m),eligible:manifest.eligible.includes(identity.nodeId)};
+  }
+  async function step(){
+    if(closed||busy)return blocked('supervisor-unavailable');busy=true;active=null;
+    try{
+      let s=await readStatus();if(claim&&!matches(s,claim))claim=null;
+      let data=await sync(s);
+      if(!data.eligible||!ready())return {role:'follower',reason:'not-core-eligible',mayContend:false,mayServe:false};
+      // sync() has independently verified the exact local replica. An
+      // already recorded ACK needs no additional network mutation. The
+      // subsequent status read still checks current authority/revision.
+      const acknowledged=s.pending?.acknowledged??s.acknowledged;
+      if(!acknowledged?.includes(identity.nodeId)&&await request('ack',{...data.coords,durable:true})!==true)return blocked('ack-refused');
+      s=await readStatus();
+      if(s.pending){
+        if(s.pending.revision!==data.coords.revision||s.pending.digest!==data.coords.digest)return blocked('revision-changed');
+        if(!ready())return blocked('local-not-ready');
+        if(matches(s,claim)){
+          if(await request('commit-revision',{...data.coords,claim})!==true)return blocked('pending-commit-refused');
+        }else if(s.leaderNodeId!==null&&s.leaseExpiresAt>clock())return blocked('mutation-pending');
+        else{const acquired=await request('recover-revision',{...data.coords,observedEpoch:s.epoch});if(!claimShape(acquired))return blocked('recovery-contended');claim=acquired;}
+        s=await readStatus();
+      }
+      if(s.latest.revision!==data.coords.revision||s.latest.digest!==data.coords.digest||s.pending)return blocked('revision-changed');
+      let verified=matches(s,claim)&&await request('verify-state',{...data.coords,observedEpoch:s.epoch,claim})===true;
+      let role=classifyDceNode({identity,ledger:data.ledger,status:s,observedEpoch:s.epoch,durableState:true,localConsent:ready(),runtimeReady:ready(),claimVerified:verified,now:clock()});
+      if(role.mayContend){if(!ready())return blocked('local-not-ready');const acquired=await request('acquire',{...data.coords,observedEpoch:s.epoch});if(!claimShape(acquired))return blocked('lease-contended');claim=acquired;s=await readStatus();verified=matches(s,claim)&&await request('verify-state',{...data.coords,observedEpoch:s.epoch,claim})===true;role=classifyDceNode({identity,ledger:data.ledger,status:s,observedEpoch:s.epoch,durableState:true,localConsent:ready(),runtimeReady:ready(),claimVerified:verified,now:clock()});}
+      if(role.mayServe&&claim.expiresAt-clock()<=renewWithinMs){const renewed=await request('renew',{claim});if(!claimShape(renewed)||renewed.epoch!==claim.epoch||renewed.fencingToken!==claim.fencingToken)return blocked('renewal-refused');claim=renewed;}
+      if(role.mayServe&&ready()&&matches(s,claim)&&!closed){active={...data.coords,epoch:claim.epoch,ledger:data.ledger};return role;}
+      return {...role,mayServe:false};
+    }catch{return blocked('authority-or-state-unavailable');}finally{busy=false;}
+  }
+  async function authorizeRequest(){
+    const snapshot=active,lease=claim;if(closed||busy||!snapshot||!lease||!ready()||lease.expiresAt<=clock())return false;
+    try{const s=await readStatus();const ok=!s.pending&&matches(s,lease)&&s.latest.revision===snapshot.revision&&s.latest.digest===snapshot.digest&&await request('verify-state',{...coordinates(snapshot),observedEpoch:snapshot.epoch,claim:lease})===true;
+      if(ok&&active===snapshot&&claim===lease&&!busy&&!closed&&ready()&&lease.expiresAt>clock())return true;
+    }catch{}
+    // A delayed proof must not invalidate a newer successful recovery.
+    if(active===snapshot)active=null;
+    return false;
+  }
+  return Object.freeze({step,authorizeRequest,async authorizeMember(token){
+    const snapshot=active;if(!snapshot||await authorizeRequest()!==true||active!==snapshot)return {mode:'unavailable'};
+    if(typeof token!=='string'||!token||token.length>1024)return {mode:'denied'};
+    const hash=createHash('sha256').update(token).digest('base64url');
+    const node=snapshot.ledger.nodes.find(n=>!n.revoked&&timingSafeEqual(Buffer.from(n.credentialHash),Buffer.from(hash)));
+    if(!node)return {mode:'denied'};
+    return {mode:'member',networkId:snapshot.networkId,ownerId:snapshot.ownerId,deviceId:node.nodeId,coreNodeId:identity.nodeId,coreEpoch:snapshot.epoch,revision:snapshot.revision,digest:snapshot.digest,executionEnabled:false};
+  },stop(){closed=true;active=null;claim=null;}});
+}
