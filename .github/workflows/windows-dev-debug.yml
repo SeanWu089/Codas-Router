@@ -1,0 +1,80 @@
+name: Codas Windows Dev - hot restart preview
+on:
+  push:
+    branches: [feat/windows-hot-restart-dev-20261209]
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  debug:
+    runs-on: windows-2025
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v7.0.1
+      - uses: subosito/flutter-action@v2
+        with:
+          flutter-version: '3.47.5'
+          channel: stable
+          cache: false
+      - name: Validate disconnected preview
+        working-directory: clients/windows
+        shell: pwsh
+        run: |
+          flutter pub get
+          if ($LASTEXITCODE -ne 0) { throw 'pub get failed' }
+          flutter analyze
+          if ($LASTEXITCODE -ne 0) { throw 'analyze failed' }
+          flutter test
+          if ($LASTEXITCODE -ne 0) { throw 'test failed' }
+      - name: Build Debug executable with VM service
+        working-directory: clients/windows
+        shell: pwsh
+        run: |
+          flutter build windows --debug --target lib/dev_main.dart
+          if ($LASTEXITCODE -ne 0) { throw 'Debug build failed' }
+          $bundle = 'build/windows/x64/runner/Debug'
+          if (!(Test-Path "$bundle/CodasWindowsAgent.exe") -or !(Test-Path "$bundle/data/flutter_assets/kernel_blob.bin")) { throw 'Missing debug bundle' }
+          if (Test-Path "$bundle/runtime") { throw 'Unexpected production runtime' }
+      - name: Archive matching source
+        shell: pwsh
+        run: |
+          git archive --format=zip -o "$env:RUNNER_TEMP/codas-dev-source.zip" HEAD clients/windows clients/shared/network_view
+          if ($LASTEXITCODE -ne 0) { throw 'Source archive failed' }
+      - uses: actions/upload-artifact@v7.0.2
+        with:
+          name: Codas-Windows-Dev-Debug
+          path: clients/windows/build/windows/x64/runner/Debug/
+          if-no-files-found: error
+      - uses: actions/upload-artifact@v7.0.2
+        with:
+          name: Codas-Windows-Dev-source
+          path: ${{ runner.temp }}/codas-dev-source.zip
+          if-no-files-found: error
+  acl-diagnostics:
+    runs-on: windows-2025
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v7.0.1
+      - uses: actions/setup-node@v7.1.0
+        with:
+          node-version: '22.23.3'
+          package-manager-cache: false
+      - name: Inspect fresh directory ACL without touching installed state
+        shell: pwsh
+        run: |
+          $dir = Join-Path $env:RUNNER_TEMP ('codas-acl-diag-' + [guid]::NewGuid().ToString('N'))
+          New-Item -ItemType Directory $dir | Out-Null
+          $sid = [Security.Principal.WindowsIdentity]::GetCurrent().User.Value
+          try {
+            icacls $dir /grant:r "*$($sid):(OI)(CI)F" '*S-1-5-18:(OI)(CI)F' | Out-Null
+            if ($LASTEXITCODE -ne 0) { throw 'grant failed' }
+            icacls $dir /inheritance:r | Out-Null
+            if ($LASTEXITCODE -ne 0) { throw 'inheritance failed' }
+            $acl = Get-Acl -LiteralPath $dir
+            $sddl = $acl.Sddl
+            Write-Host "Owner matches current user: $($acl.GetOwner([Security.Principal.SecurityIdentifier]).Value -eq $sid)"
+            Write-Host "DACL protected: $($acl.AreAccessRulesProtected)"
+            Write-Host ('SDDL owner token type: ' + $(if ($sddl -match '^O:S-1-') { 'numeric SID' } elseif ($sddl -match '^O:BA') { 'Administrators alias' } else { 'other' }))
+          } finally { Remove-Item -LiteralPath $dir -Recurse -Force }
+          node --test clients/windows/runtime/test/network-state-acl.test.mjs
+          if ($LASTEXITCODE -ne 0) { throw 'Native ACL test failed' }
