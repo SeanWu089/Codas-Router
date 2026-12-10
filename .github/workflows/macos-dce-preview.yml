@@ -2,7 +2,7 @@ name: Codas Mac DCE Standalone preview
 
 on:
   push:
-    branches: [preview/mac-dce-standalone-20261210]
+    branches: [preview/mac-dce-standalone-20261210, preview/mac-dce-ui-v2-github-20261210]
   workflow_dispatch:
 
 permissions:
@@ -23,6 +23,8 @@ jobs:
           flutter-version: '3.47.5'
           channel: stable
           cache: true
+      - name: Verify directory request boundary
+        run: bash clients/macos/runtime/root-request-test.sh
       - name: Build native Flutter client
         working-directory: clients/macos
         run: |
@@ -39,5 +41,41 @@ jobs:
           path: |
             clients/macos/dist/Codas-Mac-DCE-Standalone-arm64.zip
             clients/macos/dist/Codas-Mac-DCE-Standalone-arm64.zip.sha256
+          if-no-files-found: error
+          retention-days: 14
+
+
+  native-debug-ui:
+    runs-on: macos-15
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - uses: subosito/flutter-action@v2
+        with:
+          flutter-version: '3.47.5'
+          channel: stable
+          cache: true
+      - name: Build isolated native debug UI
+        working-directory: clients/macos
+        run: |
+          test "$(uname -m)" = arm64
+          # Separate identity, preview entrypoint, no embedded backend or live credentials.
+          sed -i '' 's/^PRODUCT_NAME = .*/PRODUCT_NAME = Codas UI Development/' macos/Runner/Configs/AppInfo.xcconfig
+          sed -i '' 's/^PRODUCT_BUNDLE_IDENTIFIER = .*/PRODUCT_BUNDLE_IDENTIFIER = com.codassol.codasUiDevelopment/' macos/Runner/Configs/AppInfo.xcconfig
+          flutter pub get
+          flutter build macos --debug -t lib/preview.dart
+          app="build/macos/Build/Products/Debug/Codas UI Development.app"
+          test -d "$app"
+          test ! -d "$app/Contents/Resources/CodasRuntime"
+          codesign --verify --deep --strict "$app"
+          mkdir -p dist
+          ditto -c -k --sequesterRsrc --keepParent "$app" dist/Codas-Mac-Native-UI-Debug-arm64.zip
+          (cd dist && shasum -a 256 Codas-Mac-Native-UI-Debug-arm64.zip > Codas-Mac-Native-UI-Debug-arm64.zip.sha256)
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Codas-Mac-Native-UI-Debug-arm64
+          path: |
+            clients/macos/dist/Codas-Mac-Native-UI-Debug-arm64.zip
+            clients/macos/dist/Codas-Mac-Native-UI-Debug-arm64.zip.sha256
           if-no-files-found: error
           retention-days: 14

@@ -11,10 +11,12 @@ import { DevSpaceLocalOAuth } from './router/src/devspace-local-auth.js';
 import { createDceHttpClient } from './router/src/dce-http-client.js';
 import { createDceLocalReplica } from './router/src/dce-local-replica.js';
 import { startManagedBackend } from './managed-backend.mjs';
+import { LocalWorkspacePolicy } from './router/src/local-workspace-policy.js';
 
 const root = path.join(os.homedir(),'Library','Application Support','Codas DCE Preview');
 const configFile = path.join(root,'settings.json');
 const statusFile = path.join(root,'status.json');
+const requestFile = path.join(root,'requested-roots.json');
 const controller = fileURLToPath(import.meta.url);
 const label = 'com.codassol.dce-preview';
 const domain = 'gui/'+process.getuid();
@@ -207,6 +209,54 @@ async function serve() {
   }catch(error) { await stop(); throw error; }
 }
 
+// Requests are deliberately separate from the effective, enrolled fixture scope.
+// The public four-tool acceptance grant must not be broadened by editing a list.
+async function configurationStatus() {
+  let settings, approvedRoots=[], requestedRoots;
+  const storage=createDcePrivateStorage({directory:root});
+  if(await exists(configFile)){
+    await storage.checkFile(configFile,32768);
+    settings=await json(configFile);
+    try { const {profile}=await readProfile(settings.state); approvedRoots=[...profile.executionRoots]; } catch {}
+  }
+  if(await exists(requestFile)){
+    await storage.checkFile(requestFile,32768);
+    const saved=await json(requestFile);
+    if(saved.version!==1 || !Array.isArray(saved.paths) || saved.paths.length>16 || !saved.paths.every(p=>typeof p==='string'&&path.isAbsolute(p))) throw Error('ROOT_REQUEST_INVALID');
+    requestedRoots=saved.paths;
+  }
+  let proxy=settings?.proxy;
+  if(!proxy){
+    const result=spawnSync('/usr/sbin/scutil',['--proxy'],{encoding:'utf8',timeout:3000});
+    const text=result.stdout??'';
+    const host=text.match(/HTTPProxy\s*:\s*(\S+)/)?.[1];
+    const port=text.match(/HTTPPort\s*:\s*(\d+)/)?.[1];
+    if(/HTTPEnable\s*:\s*1/.test(text)&&host&&port) {
+      try{const u=plainProxy('http://'+host+':'+port);await checkProxy(u);proxy=u.origin;}catch{}
+    }
+  }
+  return {state:settings?.state??'',proxy:proxy??'',approvedRoots,requestedRoots:requestedRoots??(approvedRoots.length?approvedRoots:[path.join(os.homedir(),'Desktop')])};
+}
+
+async function saveRootRequest(raw) {
+  let values;
+  try{values=JSON.parse(raw);}catch{throw Error('ROOT_REQUEST_INVALID');}
+  if(!Array.isArray(values)||values.length>16||values.some(p=>typeof p!=='string'||p.length>4096))throw Error('ROOT_REQUEST_INVALID');
+  const info=await configurationStatus();
+  const protectedRoots=[root,path.join(os.homedir(),'.codassol'),path.join(os.homedir(),'.ssh'),path.join(os.homedir(),'.devspace'),path.join(os.homedir(),'Library')];
+  if(info.state) protectedRoots.push(info.state);
+  const policy=new LocalWorkspacePolicy({protectedRoots});
+  let paths=[];
+  for(const value of values){
+    // Exact already-enrolled paths are retained as-is. New requests are checked
+    // with the existing canonical directory and protected-root policy.
+    if(info.approvedRoots.includes(value)){paths.push(value);continue;}
+    try{paths.push(policy.grantRoot(value).path);}catch(error){throw Error(error.code??'ROOT_REQUEST_INVALID');}
+  }
+  if(new Set(paths).size!==paths.length)throw Error('ROOT_REQUEST_INVALID');
+  await writeState(requestFile,{version:1,paths});
+}
+
 async function main() {
   process.umask(0o077);
   await mkdir(root,{recursive:true,mode:0o700});
@@ -219,6 +269,8 @@ async function main() {
     const u=plainProxy(proxy);
     await checkProxy(u);
     await writeState(configFile,{state:directory,proxy:u.origin});
+  } else if (op==='request-roots') {
+    await saveRootRequest(state);
   } else if (op==='start') {
     await start();
   } else if (op==='stop') {
@@ -237,7 +289,7 @@ async function main() {
   const value=enabled&&await exists(statusFile)?await json(statusFile):{};
   const fresh=typeof value.seen==='number'&&Date.now()-value.seen<15000;
   print({configured,enabled,connected:fresh&&value.connected===true,role:fresh?value.role:undefined,
-    view:fresh?value.view:undefined});
+    view:fresh?value.view:undefined,...await configurationStatus()});
 }
 
 try { await main(); }

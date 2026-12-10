@@ -131,6 +131,7 @@ class AgentModel extends ChangeNotifier {
     _candidateExpiry = null;
     electedRole = null;
   }
+
   CoreDisplayDevice? get coreDevice => connected ? _coreDevice : null;
   Process? _worker;
   int _generation = 0;
@@ -280,7 +281,9 @@ class AgentModel extends ChangeNotifier {
     switch (message['type']) {
       case 'coreCandidate':
         final value = message['value'];
-        if (!enabled || phase == 'off' || phase == 'stopping' ||
+        if (!enabled ||
+            phase == 'off' ||
+            phase == 'stopping' ||
             phase == 'stop_failed') {
           break;
         }
@@ -289,13 +292,15 @@ class AgentModel extends ChangeNotifier {
           networkView = null;
         }
         _candidateExpiry?.cancel();
-        if (value is Map && value['mode'] == 'dce' &&
+        if (value is Map &&
+            value['mode'] == 'dce' &&
             value['candidateRunning'] == true) {
           electedRole =
               value['coreRunning'] == true &&
                   value['coreRole'] == 'core' &&
                   value['executionEnabled'] == true &&
-                  value['coreEpoch'] is int && (value['coreEpoch'] as int) > 0
+                  value['coreEpoch'] is int &&
+                  (value['coreEpoch'] as int) > 0
               ? 'core'
               : 'recovering';
           _candidateExpiry = Timer(const Duration(seconds: 4), () {
@@ -509,11 +514,21 @@ void main() {
 }
 
 class AgentDesktop extends StatelessWidget {
-  const AgentDesktop({super.key, this.model, this.trayChannel, this.macPreview = false, this.configuration});
+  const AgentDesktop({
+    super.key,
+    this.model,
+    this.trayChannel,
+    this.macPreview = false,
+    this.configuration,
+    this.workDirectories,
+    this.initialPage = AgentPanelPage.home,
+  });
   final AgentModel? model;
   final MethodChannel? trayChannel;
   final bool macPreview;
   final WidgetBuilder? configuration;
+  final WidgetBuilder? workDirectories;
+  final AgentPanelPage initialPage;
   @override
   Widget build(BuildContext context) => MaterialApp(
     title: macPreview ? 'Codas DCE Preview' : 'Codas for Windows',
@@ -521,10 +536,34 @@ class AgentDesktop extends StatelessWidget {
     theme: ThemeData(
       useMaterial3: true,
       scaffoldBackgroundColor: shared.bg,
-      colorScheme: ColorScheme.fromSeed(
-        seedColor: shared.ink,
-        surface: shared.bg,
-      ),
+      colorScheme: macPreview
+          ? ColorScheme.fromSeed(
+              seedColor: art.codasInk,
+              surface: art.codasBg,
+            ).copyWith(
+              primary: art.codasInk,
+              onPrimary: Colors.white,
+              secondary: art.codasInk,
+              onSecondary: Colors.white,
+              primaryContainer: art.codasSoft,
+              onPrimaryContainer: art.codasInk,
+              secondaryContainer: art.codasSoft,
+              onSecondaryContainer: art.codasInk,
+              error: art.codasRed,
+            )
+          : ColorScheme.fromSeed(seedColor: shared.ink, surface: shared.bg),
+      filledButtonTheme: macPreview
+          ? FilledButtonThemeData(
+              style: FilledButton.styleFrom(
+                backgroundColor: art.codasInk,
+                foregroundColor: Colors.white,
+                minimumSize: const Size(0, 44),
+                shape: RoundedRectangleBorder(
+                  borderRadius: BorderRadius.circular(12),
+                ),
+              ),
+            )
+          : null,
       textTheme: ThemeData.light().textTheme.apply(
         bodyColor: shared.ink,
         displayColor: shared.ink,
@@ -542,7 +581,14 @@ class AgentDesktop extends StatelessWidget {
             nativeTray: true,
             allowLegacy: false,
           )
-        : AgentPage(model: model, trayChannel: trayChannel, macPreview: macPreview, configuration: configuration),
+        : AgentPage(
+            model: model,
+            trayChannel: trayChannel,
+            macPreview: macPreview,
+            configuration: configuration,
+            workDirectories: workDirectories,
+            initialPage: initialPage,
+          ),
   );
 }
 
@@ -551,17 +597,28 @@ enum AgentPanelPage {
   network,
   settings,
   config,
+  directories,
   diagnostics,
   authorization,
   about,
 }
 
 class AgentPage extends StatefulWidget {
-  const AgentPage({super.key, this.model, this.trayChannel, this.macPreview = false, this.configuration});
+  const AgentPage({
+    super.key,
+    this.model,
+    this.trayChannel,
+    this.macPreview = false,
+    this.configuration,
+    this.workDirectories,
+    this.initialPage = AgentPanelPage.home,
+  });
   final AgentModel? model;
   final MethodChannel? trayChannel;
   final bool macPreview;
   final WidgetBuilder? configuration;
+  final WidgetBuilder? workDirectories;
+  final AgentPanelPage initialPage;
   @override
   State<AgentPage> createState() => _AgentPageState();
 }
@@ -586,12 +643,14 @@ class _AgentPageState extends State<AgentPage>
   String? _candidateRole;
   bool get nativeTray =>
       widget.trayChannel != null ||
-      (Platform.isWindows && widget.model == null);
+      (!kIsWeb && Platform.isWindows && widget.model == null);
   static const _windowsTray = MethodChannel('codas/windows/tray');
   MethodChannel get tray => widget.trayChannel ?? _windowsTray;
   String get localName {
     try {
-      return Platform.localHostname;
+      return widget.macPreview && kIsWeb
+          ? 'MacBook Air'
+          : Platform.localHostname;
     } catch (_) {
       return 'Windows';
     }
@@ -701,6 +760,8 @@ class _AgentPageState extends State<AgentPage>
   @override
   void initState() {
     super.initState();
+    page = widget.initialPage;
+    if (page == AgentPanelPage.config) detailParent = AgentPanelPage.home;
     model = widget.model ?? AgentModel();
     motion = AnimationController(
       vsync: this,
@@ -716,20 +777,25 @@ class _AgentPageState extends State<AgentPage>
     _ensureDirectory();
     model.addListener(update);
     update();
-    if (Platform.isWindows && widget.model == null) {
+    if (!kIsWeb && Platform.isWindows && widget.model == null) {
       unawaited(_startCandidate());
     }
   }
 
   void _ensureDirectory() {
-    if (_directory != null || !Platform.isWindows || widget.model != null) {
+    if (_directory != null ||
+        kIsWeb ||
+        widget.model != null ||
+        !Platform.isWindows) {
       return;
     }
-    _directory = LiveNetworkDirectory(
-      model, () => _candidateRole != null || model.electedRole != null,
-    )
-      ..addListener(_directoryChanged)
-      ..start();
+    _directory =
+        LiveNetworkDirectory(
+            model,
+            () => _candidateRole != null || model.electedRole != null,
+          )
+          ..addListener(_directoryChanged)
+          ..start();
   }
 
   void _directoryChanged() {
@@ -859,10 +925,18 @@ class _AgentPageState extends State<AgentPage>
         context: context,
         builder: (ctx) => AlertDialog(
           title: const Text('开启本机 DCE 访问？'),
-          content: const Text('在这台 Mac 上启动随附的 DevSpace 和 DCE 服务，使用你已批准的设备身份与文件范围。'),
+          content: const Text(
+            '在这台 Mac 上启动随附的 DevSpace 和 DCE 服务，使用你已批准的设备身份与文件范围。',
+          ),
           actions: [
-            TextButton(onPressed: () => Navigator.pop(ctx, false), child: const Text('取消')),
-            FilledButton(onPressed: () => Navigator.pop(ctx, true), child: const Text('确认开启')),
+            TextButton(
+              onPressed: () => Navigator.pop(ctx, false),
+              child: const Text('取消'),
+            ),
+            FilledButton(
+              onPressed: () => Navigator.pop(ctx, true),
+              child: const Text('确认开启'),
+            ),
           ],
         ),
       );
@@ -972,6 +1046,7 @@ class _AgentPageState extends State<AgentPage>
     AgentPanelPage.network => '',
     AgentPanelPage.settings => '设置',
     AgentPanelPage.config => '连接配置',
+    AgentPanelPage.directories => '工作目录',
     AgentPanelPage.diagnostics => '连接诊断',
     AgentPanelPage.authorization => '会话授权',
     AgentPanelPage.about => '关于 Codas',
@@ -1186,7 +1261,9 @@ class _AgentPageState extends State<AgentPage>
               child: RepaintBoundary(
                 child: CustomPaint(
                   painter: art.DeviceConnectionPainter(
-                    local: widget.macPreview ? art.DeviceKind.macBook : art.DeviceKind.pc,
+                    local: widget.macPreview
+                        ? art.DeviceKind.macBook
+                        : art.DeviceKind.pc,
                     core: model.coreDevice?.kind ?? art.DeviceKind.unknown,
                     phase: phase,
                     motion: motion,
@@ -1217,7 +1294,10 @@ class _AgentPageState extends State<AgentPage>
             textAlign: TextAlign.center,
             style: const TextStyle(color: art.codasMuted, fontSize: 14),
           ),
-          if (compact) SizedBox(height: widget.macPreview ? 22 : 18) else const Spacer(flex: 2),
+          if (compact)
+            SizedBox(height: widget.macPreview ? 22 : 18)
+          else
+            const Spacer(flex: 2),
           accessCard(),
           if (model.approval != null) ...[
             const SizedBox(height: 10),
@@ -1376,24 +1456,33 @@ class _AgentPageState extends State<AgentPage>
         AgentPanelPage.config,
         '连接配置',
         Icons.hub_outlined,
-        model.paired ? '已配对 · 工作目录' : '尚未配对',
+        model.paired ? (widget.macPreview ? '已配对' : '已配对 · 工作目录') : '尚未配对',
       ),
-      setting(
-        AgentPanelPage.diagnostics,
-        '连接诊断',
-        Icons.monitor_heart_outlined,
-        model.error.isNotEmpty ? '存在连接异常' : '查看连接状态',
-      ),
-      setting(
-        AgentPanelPage.authorization,
-        '会话授权',
-        Icons.fact_check_outlined,
-        model.approval != null
-            ? '有请求待确认'
-            : model.enabled
-            ? '本次访问已授权'
-            : '未开启访问',
-      ),
+      if (widget.macPreview && widget.workDirectories != null)
+        setting(
+          AgentPanelPage.directories,
+          '工作目录',
+          Icons.folder_outlined,
+          '管理 AI 可访问的文件夹',
+        ),
+      if (!widget.macPreview || model.error.isNotEmpty)
+        setting(
+          AgentPanelPage.diagnostics,
+          '连接诊断',
+          Icons.monitor_heart_outlined,
+          model.error.isNotEmpty ? '存在连接异常' : '查看连接状态',
+        ),
+      if (!widget.macPreview || model.approval != null)
+        setting(
+          AgentPanelPage.authorization,
+          '会话授权',
+          Icons.fact_check_outlined,
+          model.approval != null
+              ? '有请求待确认'
+              : model.enabled
+              ? '本次访问已授权'
+              : '未开启访问',
+        ),
     ]),
     const SizedBox(height: 22),
     section('应用', [
@@ -1514,7 +1603,10 @@ class _AgentPageState extends State<AgentPage>
     const SizedBox(height: 22),
     section('连接状态', [
       info('公网入口', diagnosticLabel(model.publicStatus)),
-      info(widget.macPreview ? 'DCE WSS' : 'SSE 会话', model.connected ? '已认证' : title),
+      info(
+        widget.macPreview ? 'DCE WSS' : 'SSE 会话',
+        model.connected ? '已认证' : title,
+      ),
       info('本机 DevSpace', diagnosticLabel(model.backendStatus)),
       info('网络代理', diagnosticLabel(model.proxyStatus)),
     ]),
@@ -1617,7 +1709,10 @@ class _AgentPageState extends State<AgentPage>
                       order: _deviceOrder,
                     ),
                     AgentPanelPage.settings => settingsBody(),
-                    AgentPanelPage.config => widget.configuration?.call(context) ?? configBody(),
+                    AgentPanelPage.config =>
+                      widget.configuration?.call(context) ?? configBody(),
+                    AgentPanelPage.directories =>
+                      widget.workDirectories?.call(context) ?? configBody(),
                     AgentPanelPage.diagnostics => diagnosticsBody(),
                     AgentPanelPage.authorization => authorizationBody(),
                     AgentPanelPage.about => aboutBody(),
