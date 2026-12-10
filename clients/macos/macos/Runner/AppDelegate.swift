@@ -18,8 +18,8 @@ class AppDelegate: FlutterAppDelegate {
           let controller = window.contentViewController as? FlutterViewController else { return }
     window.orderOut(nil)
     window.contentViewController = nil
-    controller.view.frame = NSRect(x: 0, y: 0, width: 370, height: 560)
-    popover.contentSize = NSSize(width: 370, height: 560)
+    controller.view.frame = NSRect(x: 0, y: 0, width: 370, height: 480)
+    popover.contentSize = NSSize(width: 370, height: 480)
     popover.behavior = .transient
     popover.animates = true
     popover.contentViewController = controller

@@ -1168,7 +1168,7 @@ class _AgentPageState extends State<AgentPage>
           borderRadius: BorderRadius.circular(23),
           onTap: canToggle ? () => toggle(!enabled) : null,
           child: Container(
-            constraints: const BoxConstraints(minHeight: 96),
+            constraints: BoxConstraints(minHeight: widget.macPreview ? 82 : 96),
             padding: const EdgeInsets.symmetric(horizontal: 18, vertical: 12),
             child: Row(
               children: [
@@ -1269,26 +1269,35 @@ class _AgentPageState extends State<AgentPage>
       builder: (context, box) {
         final artWidth = math.min(
           box.maxWidth,
-          math.max(120.0, box.maxHeight * .47 * 230 / 165),
+          math.max(
+            120.0,
+            box.maxHeight * (widget.macPreview ? .41 : .47) * 230 / 165,
+          ),
         );
         final compact =
             box.maxHeight < 485 ||
             MediaQuery.textScalerOf(context).scale(1) > 1.2;
         final artwork = Center(
           child: SizedBox(
-            width: artWidth,
-            child: AspectRatio(
-              aspectRatio: 230 / 165,
-              child: RepaintBoundary(
-                child: CustomPaint(
-                  painter: art.DeviceConnectionPainter(
-                    local: widget.macPreview
-                        ? art.DeviceKind.macBook
-                        : art.DeviceKind.pc,
-                    core: model.coreDevice?.kind ?? art.DeviceKind.unknown,
-                    phase: phase,
-                    motion: motion,
-                    reduceMotion: MediaQuery.disableAnimationsOf(context),
+            width: widget.macPreview ? box.maxWidth : artWidth,
+            height: artWidth * 165 / 230,
+            child: FittedBox(
+              fit: BoxFit.cover,
+              clipBehavior: Clip.hardEdge,
+              child: SizedBox(
+                width: 230,
+                height: 165,
+                child: RepaintBoundary(
+                  child: CustomPaint(
+                    painter: art.DeviceConnectionPainter(
+                      local: widget.macPreview
+                          ? art.DeviceKind.macBook
+                          : art.DeviceKind.pc,
+                      core: model.coreDevice?.kind ?? art.DeviceKind.unknown,
+                      phase: phase,
+                      motion: motion,
+                      reduceMotion: MediaQuery.disableAnimationsOf(context),
+                    ),
                   ),
                 ),
               ),
@@ -1297,7 +1306,7 @@ class _AgentPageState extends State<AgentPage>
         );
         final children = <Widget>[
           artwork,
-          const SizedBox(height: 16),
+          SizedBox(height: widget.macPreview ? 10 : 16),
           Text(
             title,
             textAlign: TextAlign.center,
@@ -1307,7 +1316,7 @@ class _AgentPageState extends State<AgentPage>
               height: 1.18,
             ),
           ),
-          const SizedBox(height: 9),
+          SizedBox(height: widget.macPreview ? 6 : 9),
           Text(
             "$localName · ${model.coreDevice?.name ?? 'Core'}",
             maxLines: 1,
@@ -1316,7 +1325,7 @@ class _AgentPageState extends State<AgentPage>
             style: const TextStyle(color: art.codasMuted, fontSize: 14),
           ),
           if (compact)
-            SizedBox(height: widget.macPreview ? 22 : 18)
+            SizedBox(height: widget.macPreview ? 14 : 18)
           else
             const Spacer(flex: 2),
           accessCard(),

@@ -33,6 +33,51 @@ class NetworkDevice {
   };
 }
 
+class _PhoneSilhouette extends CustomPainter {
+  const _PhoneSilhouette({required this.isIPhone, required this.color});
+  final bool isIPhone;
+  final Color color;
+
+  @override
+  void paint(Canvas canvas, Size size) {
+    canvas.save();
+    canvas.translate(size.width / 2, size.height / 2);
+    canvas.scale(math.min(size.width, size.height) / 64);
+    canvas.translate(-32, -32);
+    final outline = Paint()
+      ..color = color
+      ..style = PaintingStyle.stroke
+      ..strokeWidth = 4.6
+      ..strokeCap = StrokeCap.round;
+    final fill = Paint()..color = color;
+    canvas.drawRRect(
+      RRect.fromRectAndRadius(
+        const Rect.fromLTWH(17, 6, 30, 52),
+        Radius.circular(isIPhone ? 8 : 4),
+      ),
+      outline,
+    );
+    if (isIPhone) {
+      canvas.drawRRect(
+        RRect.fromRectAndRadius(
+          const Rect.fromLTWH(26, 11, 12, 4.5),
+          const Radius.circular(2),
+        ),
+        fill,
+      );
+      outline.strokeWidth = 3.0;
+      canvas.drawLine(const Offset(26, 52), const Offset(38, 52), outline);
+    } else {
+      canvas.drawCircle(const Offset(32, 13), 2.6, fill);
+    }
+    canvas.restore();
+  }
+
+  @override
+  bool shouldRepaint(covariant _PhoneSilhouette oldDelegate) =>
+      isIPhone != oldDelegate.isIPhone || color != oldDelegate.color;
+}
+
 class NetworkOverview {
   const NetworkOverview({
     required this.devices,
@@ -288,7 +333,19 @@ class _NetworkOverviewPanelState extends State<NetworkOverviewPanel> {
               color: _paper,
               borderRadius: BorderRadius.circular(10),
             ),
-            child: Icon(d.icon, size: widget.compact ? 20 : 23, color: _ink),
+            child:
+                d.formFactor == 'phone' &&
+                    (d.platform == 'ios' || d.platform == 'android')
+                ? Center(
+                    child: CustomPaint(
+                      size: Size.square(widget.compact ? 25 : 28),
+                      painter: _PhoneSilhouette(
+                        isIPhone: d.platform == 'ios',
+                        color: _ink,
+                      ),
+                    ),
+                  )
+                : Icon(d.icon, size: widget.compact ? 20 : 23, color: _ink),
           ),
           const SizedBox(width: 10),
           Expanded(
@@ -296,41 +353,44 @@ class _NetworkOverviewPanelState extends State<NetworkOverviewPanel> {
               crossAxisAlignment: CrossAxisAlignment.start,
               mainAxisSize: MainAxisSize.min,
               children: [
-                Text(
-                  d.name,
-                  maxLines: 1,
-                  overflow: TextOverflow.ellipsis,
-                  style: const TextStyle(
-                    fontSize: 14,
-                    fontWeight: FontWeight.w700,
-                    color: _ink,
-                  ),
-                ),
-                if (widget.showPlatform || core) const SizedBox(height: 2),
-                if (widget.showPlatform || core)
-                  Row(
-                    children: [
-                      if (widget.showPlatform)
-                        Flexible(
-                          child: Text(
-                            d.platformLabel,
-                            style: const TextStyle(fontSize: 11, color: _muted),
-                          ),
+                Row(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    Flexible(
+                      child: Text(
+                        d.name,
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: const TextStyle(
+                          fontSize: 14,
+                          fontWeight: FontWeight.w700,
+                          color: _ink,
                         ),
-                      if (core) ...[
-                        if (widget.showPlatform)
-                          const Text(' · ', style: TextStyle(color: _muted)),
-                        const Text(
-                          'Core',
-                          style: TextStyle(
-                            fontSize: 11,
-                            fontWeight: FontWeight.w700,
-                            color: _red,
-                          ),
+                      ),
+                    ),
+                    if (core) ...[
+                      const SizedBox(width: 7),
+                      const Text(
+                        'CORE',
+                        style: TextStyle(
+                          fontSize: 8,
+                          fontWeight: FontWeight.w600,
+                          letterSpacing: 0.8,
+                          color: _red,
                         ),
-                      ],
+                      ),
                     ],
+                  ],
+                ),
+                if (widget.showPlatform) ...[
+                  const SizedBox(height: 2),
+                  Text(
+                    d.platformLabel,
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: const TextStyle(fontSize: 11, color: _muted),
                   ),
+                ],
               ],
             ),
           ),
@@ -444,57 +504,6 @@ class _NetworkOverviewPanelState extends State<NetworkOverviewPanel> {
                                 local?.presence == NetworkPresence.online,
                           ),
                         ),
-                      ],
-                    ),
-                    const SizedBox(height: 10),
-                    const Divider(height: 1, color: Color(0xff393b36)),
-                    const SizedBox(height: 10),
-                    Row(
-                      children: [
-                        Container(
-                          width: 6,
-                          height: 6,
-                          decoration: BoxDecoration(
-                            shape: BoxShape.circle,
-                            color: core != null
-                                ? _red
-                                : const Color(0xff777a72),
-                          ),
-                        ),
-                        const SizedBox(width: 7),
-                        const Text(
-                          'Core',
-                          style: TextStyle(
-                            fontSize: 11,
-                            color: Color(0xffbfc1ba),
-                          ),
-                        ),
-                        const Spacer(),
-                        Flexible(
-                          flex: 4,
-                          child: Text(
-                            core?.name ??
-                                (known ? 'Awaiting election' : 'Not verified'),
-                            maxLines: 1,
-                            overflow: TextOverflow.ellipsis,
-                            style: const TextStyle(
-                              fontSize: 12,
-                              color: Colors.white,
-                              fontWeight: FontWeight.w600,
-                            ),
-                          ),
-                        ),
-                        if (core != null && core.id == v!.localId)
-                          const Padding(
-                            padding: EdgeInsets.only(left: 6),
-                            child: Text(
-                              '· This device',
-                              style: TextStyle(
-                                color: Color(0xffbfc1ba),
-                                fontSize: 10,
-                              ),
-                            ),
-                          ),
                       ],
                     ),
                   ],

@@ -46,8 +46,16 @@ class PreviewModel extends AgentModel {
               ),
               NetworkDevice(
                 id: 'phone',
-                name: 'Phone',
+                name: 'Android',
                 platform: 'android',
+                formFactor: 'phone',
+                presence: NetworkPresence.offline,
+                eligible: false,
+              ),
+              NetworkDevice(
+                id: 'ios-demo',
+                name: 'iPhone',
+                platform: 'ios',
                 formFactor: 'phone',
                 presence: NetworkPresence.offline,
                 eligible: false,
