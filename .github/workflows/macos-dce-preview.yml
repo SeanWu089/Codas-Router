@@ -1,0 +1,42 @@
+name: Codas Mac DCE Standalone preview
+
+on:
+  push:
+    branches: [preview/mac-dce-standalone-20261210]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  package:
+    runs-on: macos-15
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22.23.2'
+          architecture: arm64
+      - uses: subosito/flutter-action@v2
+        with:
+          flutter-version: '3.47.5'
+          channel: stable
+      - name: Build native Flutter client
+        working-directory: clients/macos
+        run: |
+          test "$(uname -m)" = arm64
+          flutter pub get
+          flutter analyze lib
+          flutter build macos --release
+      - name: Assemble and start the embedded backend
+        working-directory: clients/macos
+        run: bash build-preview.sh
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Codas-Mac-DCE-Standalone-arm64
+          path: |
+            clients/macos/dist/Codas-Mac-DCE-Standalone-arm64.zip
+            clients/macos/dist/Codas-Mac-DCE-Standalone-arm64.zip.sha256
+          if-no-files-found: error
+          retention-days: 14

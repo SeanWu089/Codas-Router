@@ -1,0 +1,17 @@
+name: codas_dce_preview
+description: Isolated Mac client for the existing Codas DCE network.
+publish_to: 'none'
+version: 0.1.0+1
+environment:
+  sdk: ^3.13.4
+dependencies:
+  flutter:
+    sdk: flutter
+  codas_mobile:
+    path: ../windows
+  codas_network_view:
+    path: ../shared/network_view
+dev_dependencies:
+  flutter_lints: ^6.0.0
+flutter:
+  uses-material-design: true

@@ -1,0 +1,248 @@
+import { spawnSync } from 'node:child_process';
+import { randomUUID } from 'node:crypto';
+import { lstat, mkdir, readFile, realpath, rename, writeFile } from 'node:fs/promises';
+import { createConnection, createServer } from 'node:net';
+import os from 'node:os';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { createDcePrivateStorage } from './router/src/dce-private-storage.js';
+import { startDceDesktopCandidate } from './router/src/dce-desktop-candidate.js';
+import { DevSpaceLocalOAuth } from './router/src/devspace-local-auth.js';
+import { createDceHttpClient } from './router/src/dce-http-client.js';
+import { createDceLocalReplica } from './router/src/dce-local-replica.js';
+import { startManagedBackend } from './managed-backend.mjs';
+
+const root = path.join(os.homedir(),'Library','Application Support','Codas DCE Preview');
+const configFile = path.join(root,'settings.json');
+const statusFile = path.join(root,'status.json');
+const controller = fileURLToPath(import.meta.url);
+const label = 'com.codassol.dce-preview';
+const domain = 'gui/'+process.getuid();
+const job = domain+'/'+label;
+const plist = path.join(os.homedir(),'Library','LaunchAgents',label+'.plist');
+const backendPort = 29776;
+const routerPort = 18765;
+
+const exists = async file => {
+  try { await lstat(file); return true; }
+  catch (e) { if (e.code === 'ENOENT') return false; throw e; }
+};
+const json = async file => JSON.parse(await readFile(file,'utf8'));
+const print = value => console.log(JSON.stringify(value));
+
+async function writeState(file,value) {
+  const temp = file+'.'+randomUUID();
+  await writeFile(temp,JSON.stringify(value)+'\n',{flag:'wx',mode:0o600});
+  await rename(temp,file);
+}
+
+function launchctl(...args) {
+  return spawnSync('/bin/launchctl',args,{stdio:'ignore',timeout:10000}).status === 0;
+}
+const loaded = () => launchctl('print',job);
+
+function plainProxy(value) {
+  const u = new URL(value);
+  if (!['http:','https:'].includes(u.protocol) || !['127.0.0.1','[::1]','localhost'].includes(u.hostname) ||
+      u.username || u.password || u.pathname !== '/' || u.search || u.hash) throw Error('PROXY_INVALID');
+  return u;
+}
+
+async function checkProxy(u) {
+  await new Promise((resolve,reject) => {
+    const socket=createConnection({host:u.hostname.replace(/^\[|\]$/g,''),port:Number(u.port||(u.protocol==='https:'?443:80))});
+    const fail=()=>{socket.destroy();reject(Error('PROXY_UNAVAILABLE'));};
+    socket.setTimeout(2500,fail);
+    socket.once('error',fail);
+    socket.once('connect',()=>{socket.destroy();resolve();});
+  });
+}
+
+async function readProfile(state) {
+  if (!path.isAbsolute(state ?? '') || await realpath(state)!==state) throw Error('DCE_STATE_INVALID');
+  const storage = createDcePrivateStorage({directory:state});
+  const file = path.join(state,'dce-client.private.json');
+  await storage.checkFile(file,32768);
+  const raw = await readFile(file,'utf8');
+  const profile = JSON.parse(raw);
+  if (profile.localConsent!==true || profile.transport!=='shared-wss-v1' ||
+      profile.mode!=='local-router' || profile.port!==routerPort ||
+      profile.enrollmentFile!=='mac-enrollment.private.json' ||
+      profile.publicIssuer!==profile.endpoint || new URL(profile.endpoint).origin!==profile.endpoint ||
+      new URL(profile.endpoint).protocol!=='https:' ||
+      !Array.isArray(profile.executionRoots) || profile.executionRoots.length!==1) throw Error('DCE_PROFILE_REQUIRED');
+  const enrollmentFile=path.join(state,profile.enrollmentFile);
+  await storage.checkFile(enrollmentFile,4096);
+  const enrollment=await json(enrollmentFile);
+  if (enrollment.nodeId!==profile.nodeId) throw Error('DCE_IDENTITY_MISMATCH');
+  await storage.checkFile(path.join(state,'dce-public-auth.json'),4000000);
+  await storage.checkFile(path.join(state,'dce-observation.json'),16384);
+  const fixture=profile.executionRoots[0];
+  if (!path.isAbsolute(fixture) || await realpath(fixture)!==fixture) throw Error('DCE_FIXTURE_INVALID');
+  const marker=await lstat(path.join(fixture,'marker.txt'));
+  if (!marker.isFile() || marker.isSymbolicLink() || marker.nlink!==1) throw Error('DCE_FIXTURE_INVALID');
+  return {file,raw,profile,enrollment,fixture,storage};
+}
+
+function plistText(settings) {
+  const esc = s => s.replaceAll('&','&amp;').replaceAll('<','&lt;').replaceAll('>','&gt;');
+  const string=s=>'<string>'+esc(s)+'</string>';
+  const bypass=[process.env.NO_PROXY,process.env.no_proxy,'127.0.0.1','localhost','::1'].filter(Boolean).join(',');
+  const env={HTTP_PROXY:settings.proxy,HTTPS_PROXY:settings.proxy,http_proxy:settings.proxy,
+    https_proxy:settings.proxy,NO_PROXY:bypass,no_proxy:bypass,NODE_USE_ENV_PROXY:'1'};
+  const vars=Object.entries(env).map(([k,v])=>'<key>'+k+'</key>'+string(v)).join('');
+  return '<?xml version="1.0" encoding="UTF-8"?>\n<plist version="1.0"><dict>'+
+    '<key>Label</key>'+string(label)+
+    '<key>ProgramArguments</key><array>'+[process.execPath,'--use-env-proxy',controller,'serve'].map(string).join('')+
+    '</array><key>EnvironmentVariables</key><dict>'+vars+
+    '</dict><key>RunAtLoad</key><true/><key>KeepAlive</key><true/><key>ThrottleInterval</key><integer>10</integer>'+
+    '</dict></plist>\n';
+}
+
+async function ownedPlist() {
+  if (!await exists(plist)) return false;
+  const s=await lstat(plist);
+  if (!s.isFile() || s.isSymbolicLink() || s.uid!==process.getuid()) throw Error('LAUNCH_AGENT_REFUSED');
+  const contents=await readFile(plist,'utf8');
+  const escaped=controller.replaceAll('&','&amp;').replaceAll('<','&lt;').replaceAll('>','&gt;');
+  if (!contents.includes('<key>Label</key><string>'+label+'</string>') ||
+      !contents.includes('<string>'+escaped+'</string>')) throw Error('LAUNCH_AGENT_REFUSED');
+  return true;
+}
+
+async function freePort(port) {
+  const probe=createServer();
+  await new Promise((resolve,reject) => {
+    probe.once('error',()=>reject(Error('PORT_IN_USE')));
+    probe.listen(port,'127.0.0.1',resolve);
+  });
+  await new Promise(resolve=>probe.close(resolve));
+}
+
+async function start() {
+  const settings=await json(configFile);
+  await readProfile(settings.state);
+  await checkProxy(plainProxy(settings.proxy));
+  if (loaded()) {
+    if (!await ownedPlist()) throw Error('LAUNCH_AGENT_REFUSED');
+    return;
+  }
+  await freePort(routerPort);
+  await freePort(backendPort);
+  if (!await ownedPlist()) {
+    await mkdir(path.dirname(plist),{recursive:true});
+    await writeFile(plist,plistText(settings),{flag:'wx',mode:0o600});
+  } else {
+    await renamePlist(settings);
+  }
+  if (!launchctl('enable',job) || !launchctl('bootstrap',domain,plist)) throw Error('LAUNCH_AGENT_START_FAILED');
+}
+
+async function renamePlist(settings) {
+  const temporary=plist+'.'+randomUUID();
+  await writeFile(temporary,plistText(settings),{flag:'wx',mode:0o600});
+  await rename(temporary,plist);
+}
+
+async function serve() {
+  const settings=await json(configFile);
+  plainProxy(settings.proxy);
+  if (process.env.NODE_USE_ENV_PROXY!=='1' || process.env.HTTPS_PROXY!==settings.proxy) throw Error('PROXY_INVALID');
+  const {file,raw,profile,enrollment,fixture,storage}=await readProfile(settings.state);
+  const identity={networkId:profile.networkId,ownerId:profile.ownerId,nodeId:profile.nodeId};
+  const client=createDceHttpClient({endpoint:profile.endpoint,nodeId:profile.nodeId,secret:enrollment.authToken,timeoutMs:6000});
+  const replica=createDceLocalReplica({directory:settings.state,identity,
+    ownerPublicKey:profile.ownerPublicKey,localPrivateKey:enrollment.privateKey});
+  let running=true,backend,candidate,timer,busy=false,tokenRequest,stopping;
+  function stop() {
+    if (stopping) return stopping;
+    running=false;
+    clearInterval(timer);
+    return stopping=(async()=>{try { await candidate?.stop(); } finally { await backend?.close(); }})();
+  }
+  process.once('SIGTERM',()=>{void stop();});
+  process.once('SIGINT',()=>{void stop();});
+  try {
+    backend=await startManagedBackend({stateDir:path.join(root,'devspace-state'),root:fixture,port:backendPort,
+      isStopping:()=>!running,onExit:()=>{process.exitCode=1;void stop();}});
+    const oauth=new DevSpaceLocalOAuth({baseUrl:'http://127.0.0.1:'+backendPort,ownerTokenPath:backend.authFile,
+      fetchFn:(url,options)=>fetch(url,{redirect:'error',...options,signal:AbortSignal.timeout(5000)})});
+    candidate=await startDceDesktopCandidate({directory:settings.state,localRouter:{
+      label:'Mac',roots:[fixture],backendPort,proxy:settings.proxy,hasConsent:()=>running,
+      async checkBackend(){
+        await storage.checkFile(file,32768);
+        if (!running || await readFile(file,'utf8')!==raw) return false;
+        await backend.check();
+        return running;
+      },
+      authorizePayload:()=>running,
+      accessToken:()=>tokenRequest??=(oauth.accessToken().finally(()=>{tokenRequest=undefined;}))
+    }});
+    if (!candidate) throw Error('DCE_PROFILE_REQUIRED');
+    const publish=async()=>{
+      if (busy || !running) return;
+      busy=true;
+      try {
+        const link=candidate.status();
+        let view;
+        if (link.transportConnected) {
+          try {
+            const state=await client.request('status');
+            const ledger=await replica.load(state.latest.revision,state.latest.digest);
+            const coreId=!state.pending&&state.leaseExpiresAt>Date.now()?state.leaderNodeId:null;
+            const devices=ledger.nodes.filter(node=>!node.revoked).map(node=>({
+              id:node.nodeId,name:node.label,platform:node.platform,
+              formFactor:node.platform==='darwin'?'laptop':node.platform==='android'?'phone':'desktop',
+              presence:node.nodeId===identity.nodeId||node.nodeId===coreId?'online':'unknown',
+              eligible:node.coreAllowed===true
+            }));
+            view={version:1,localId:identity.nodeId,coreId,epoch:state.epoch,pending:Boolean(state.pending),devices};
+          }catch{}
+        }
+        if (running) await writeState(statusFile,{seen:Date.now(),connected:link.transportConnected,role:link.coreRole,view});
+      }finally {busy=false;}
+    };
+    timer=setInterval(()=>{void publish().catch(()=>{});},3000);
+    await publish();
+  }catch(error) { await stop(); throw error; }
+}
+
+async function main() {
+  process.umask(0o077);
+  await mkdir(root,{recursive:true,mode:0o700});
+  await createDcePrivateStorage({directory:root}).check();
+  const [op,state,proxy]=process.argv.slice(2);
+  if (op==='configure') {
+    if (loaded()) throw Error('STOP_BEFORE_CONFIGURE');
+    const directory=await realpath(state);
+    await readProfile(directory);
+    const u=plainProxy(proxy);
+    await checkProxy(u);
+    await writeState(configFile,{state:directory,proxy:u.origin});
+  } else if (op==='start') {
+    await start();
+  } else if (op==='stop') {
+    if (await ownedPlist()) {
+      if (!launchctl('disable',job)) throw Error('LAUNCH_AGENT_STOP_FAILED');
+      if (loaded()&&!launchctl('bootout',job)) throw Error('LAUNCH_AGENT_STOP_FAILED');
+    }
+  } else if (op==='serve') {
+    await serve();
+    return;
+  } else if (op!=='status') {
+    throw Error('UNKNOWN_OPERATION');
+  }
+  const configured=await exists(configFile);
+  const enabled=await ownedPlist()&&loaded();
+  const value=enabled&&await exists(statusFile)?await json(statusFile):{};
+  const fresh=typeof value.seen==='number'&&Date.now()-value.seen<15000;
+  print({configured,enabled,connected:fresh&&value.connected===true,role:fresh?value.role:undefined,
+    view:fresh?value.view:undefined});
+}
+
+try { await main(); }
+catch (error) {
+  const raw=error.message;
+  print({error:/^[A-Z][A-Z_]+$/.test(raw)?raw:'LOCAL_RUNTIME_UNAVAILABLE'});
+  process.exitCode=1;
+}

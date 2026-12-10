@@ -1,0 +1,28 @@
+{
+  "name": "codas-router",
+  "version": "0.2.0-dev",
+  "description": "Transparent workspace routing for AI agents across physical machines.",
+  "private": true,
+  "license": "MIT",
+  "repository": "github:SeanWu089/Codas-Router",
+  "type": "module",
+  "scripts": {
+    "start": "node src/server.js",
+    "router:init": "node src/router-cli.js init",
+    "router:pairing-token": "node src/router-cli.js pairing-token",
+    "router:peer-token": "node src/router-cli.js peer-token",
+    "router:admin-token": "node src/router-cli.js admin-token",
+    "router:agents": "node src/router-cli.js agents",
+    "router:lan": "node src/router-cli.js lan",
+    "agent": "node src/agent.js run",
+    "test": "node --test",
+    "test:mac": "zsh test/mac/menu-app.test.sh && zsh test/mac/launchagent.test.sh && zsh test/mac/device-panel.test.sh && zsh test/mac/device-status-dots.test.sh && zsh test/mac/device-panel-layout.test.sh && python3 test/mac/menu-installer.test.py && python3 -m unittest discover -s test/mac -p 'test_*.py' -v"
+  },
+  "engines": {
+    "node": ">=22"
+  },
+  "dependencies": {
+    "https-proxy-agent": "9.1.0",
+    "ws": "8.23.2"
+  }
+}
