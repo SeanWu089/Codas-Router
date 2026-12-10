@@ -11,6 +11,7 @@ pid=$!
 for i in {1..45}; do
   if grep -q CODAS_MENU_POPOVER_SHOWN "$log"; then
     grep -q CODAS_MENU_READY "$log"
+    grep -q CODAS_MENU_FOUR_DOTS_OK "$log"
     ! grep -q 'unrecognized selector' "$log"
     echo 'PASS native menu-bar startup and popover opening'
     exit 0

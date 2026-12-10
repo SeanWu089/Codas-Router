@@ -4,6 +4,7 @@ import FlutterMacOS
 @main
 class AppDelegate: FlutterAppDelegate {
   private var statusItem: NSStatusItem?
+  private var dotsView: DeviceStatusDotsView?
   private let popover = NSPopover()
   private var channel: FlutterMethodChannel?
   private var devices: [[String: Any]] = []
@@ -27,6 +28,13 @@ class AppDelegate: FlutterAppDelegate {
     item.button?.target = self
     item.button?.action = #selector(togglePopover(_:))
     item.button?.sendAction(on: [.leftMouseUp, .rightMouseUp])
+    if let button = item.button {
+      let view = DeviceStatusDotsView(image: CodasPeerArtwork.templateImage())
+      button.image = nil
+      button.title = ""
+      button.addSubview(view)
+      dotsView = view
+    }
     updateIcon()
     let bridge = FlutterMethodChannel(name: "codas/mac/menu", binaryMessenger: controller.engine.binaryMessenger)
     channel = bridge
@@ -55,6 +63,13 @@ class AppDelegate: FlutterAppDelegate {
     if CommandLine.arguments.contains("--codas-menu-smoke") {
       DispatchQueue.main.async { [weak self] in
         guard let self else { return }
+        let sample = (0..<6).map { ["id": "test-\($0)", "name": "Device \($0)", "presence": $0 == 0 ? "online" : "offline"] }
+        self.devices = sample
+        self.updateIcon()
+        guard self.dotsView?.visibleCount == 4 else { return }
+        NSLog("CODAS_MENU_FOUR_DOTS_OK")
+        self.devices = []
+        self.updateIcon()
         self.togglePopover(nil)
         if self.popover.isShown {
           NSLog("CODAS_MENU_POPOVER_SHOWN")
@@ -72,35 +87,16 @@ class AppDelegate: FlutterAppDelegate {
   }
 
   private func updateIcon() {
-    guard let button = statusItem?.button else { return }
-    let rows = Array(devices.prefix(5))
-    let base = NSImage(named: "CodasMenuIcon")
-    let width: CGFloat = rows.isEmpty ? 24 : 33
-    let image = NSImage(size: NSSize(width: width, height: 22), flipped: false) { _ in
-      if let base {
-        base.draw(in: NSRect(x: 1, y: 1, width: 20, height: 20),
-                  from: .zero, operation: .sourceOver, fraction: 1)
-      } else {
-        NSColor.labelColor.setFill()
-        for point in [NSPoint(x: 11,y: 17), NSPoint(x: 5,y: 5), NSPoint(x: 17,y: 5)] {
-          NSBezierPath(ovalIn: NSRect(x: point.x-2,y: point.y-2,width: 4,height: 4)).fill()
-        }
-      }
-      let height = CGFloat(rows.count) * 4 - 1
-      for (i, row) in rows.enumerated() {
-        let online = row["presence"] as? String == "online"
-        (online ? NSColor.systemGreen : NSColor.systemGray).setFill()
-        NSBezierPath(ovalIn: NSRect(x: 26,y: (22-height)/2+CGFloat(rows.count-1-i)*4,width: 3,height: 3)).fill()
-      }
-      return true
-    }
-    image.isTemplate = rows.isEmpty
-    button.image = image
-    button.imagePosition = .imageOnly
+    MainActor.assumeIsolated {
+    guard let button = statusItem?.button, let dotsView else { return }
+    let entries = DeviceStatusDot.entries(devices)
     let title = !enabled ? "访问关闭" : connected ? "已连接" : "正在连接"
-    let details = rows.map { "\($0["name"] as? String ?? "Device"): \($0["presence"] as? String ?? "unknown")" }
-    button.toolTip = (["Codas · " + title] + details).joined(separator: "\n")
-    button.setAccessibilityLabel("Codas · " + title)
+    let tooltip = DeviceStatusDot.tooltip(entries, title: title)
+    button.toolTip = tooltip
+    button.setAccessibilityLabel(tooltip)
+    button.alphaValue = 1
+    statusItem?.length = dotsView.update(entries: entries, partial: false, height: button.bounds.height)
+    }
   }
 
   @objc private func togglePopover(_ sender: Any?) {
@@ -113,4 +109,99 @@ class AppDelegate: FlutterAppDelegate {
 
   override func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool { false }
   override func applicationSupportsSecureRestorableState(_ app: NSApplication) -> Bool { true }
+}
+
+
+enum CodasPeerArtwork {
+    static let dots: [(CGFloat, CGFloat, CGFloat)] = [
+        (60,27,10),(25,87,10),(48.3,47,4),(36.7,67,4),
+        (48.3,87,4),(71.7,87,4),(71.7,47,4),(83.3,67,4),(95,87,10)
+    ]
+    @MainActor static func templateImage() -> NSImage {
+        let image = NSImage(size: NSSize(width: 21, height: 21), flipped: true) { rect in
+            NSColor.black.setFill()
+            let scale = min(rect.width, rect.height) / 120
+            for (x,y,r) in dots {
+                NSBezierPath(ovalIn: NSRect(x: rect.minX + (x-r)*scale,
+                    y: rect.minY + (y-r)*scale, width: r*2*scale, height: r*2*scale)).fill()
+            }
+            return true
+        }
+        image.isTemplate = true
+        return image
+    }
+}
+
+struct DeviceStatusDot {
+    let id: String
+    let name: String
+    let online: Bool
+    let state: String
+    static let limit = 4
+
+    // DCE adapter: preserve the panel's ordering and treat unknown as offline.
+    static func entries(_ rows: [[String: Any]]) -> [DeviceStatusDot] {
+        rows.compactMap { row in
+            guard let id = row["id"] as? String,
+                  let name = row["name"] as? String else { return nil }
+            let presence = row["presence"] as? String ?? "unknown"
+            return DeviceStatusDot(id: id, name: name, online: presence == "online",
+                state: presence == "online" ? "Online" : presence == "offline" ? "Offline" : "Offline (unverified)")
+        }
+    }
+
+    static func tooltip(_ entries: [DeviceStatusDot], title: String) -> String {
+        var lines = ["Codas-mac · " + title]
+        lines += entries.enumerated().map { index, entry in
+            "\(index + 1). \(entry.name): \(entry.state)" + (index >= limit ? " (menu only)" : "")
+        }
+        if entries.count > limit { lines.append("Showing first \(limit) of \(entries.count) devices; open panel for all devices.") }
+        return lines.joined(separator: "\n")
+    }
+}
+
+/// Separate views keep the original template asset and colored dots independent.
+@MainActor
+final class DeviceStatusDotsView: NSView {
+    private let icon = NSImageView()
+    private var entries: [DeviceStatusDot] = []
+    var visibleCount: Int { entries.count }
+    override var isFlipped: Bool { true }
+    override func hitTest(_ point: NSPoint) -> NSView? { nil }
+
+    init(image: NSImage?) {
+        super.init(frame: .zero)
+        icon.image = image
+        icon.imageScaling = .scaleProportionallyDown
+        addSubview(icon)
+    }
+    required init?(coder: NSCoder) { nil }
+
+    func update(entries: [DeviceStatusDot], partial: Bool, height: CGFloat) -> CGFloat {
+        self.entries = Array(entries.prefix(DeviceStatusDot.limit))
+        let width: CGFloat = 25 + (entries.isEmpty ? 0 : 8)
+        frame = NSRect(x: 0, y: 0, width: width, height: height)
+        icon.frame = NSRect(x: 2, y: (height - 21) / 2, width: 21, height: 21)
+        needsDisplay = true
+        return width
+    }
+
+    override func draw(_ dirtyRect: NSRect) {
+        super.draw(dirtyRect)
+        if icon.image == nil {
+            ("◈" as NSString).draw(at: NSPoint(x: 3, y: 2), withAttributes: [.foregroundColor: NSColor.labelColor])
+        }
+        let diameter: CGFloat = 3
+        let spacing: CGFloat = 1
+        let total = CGFloat(entries.count) * (diameter + spacing) - spacing
+        for (index, entry) in entries.enumerated() {
+            let rect = NSRect(x: bounds.width - 6, y: (bounds.height - total) / 2 + CGFloat(index) * (diameter + spacing), width: diameter, height: diameter)
+            (entry.online ? NSColor.systemGreen : NSColor.systemGray).setFill()
+            NSBezierPath(ovalIn: rect).fill()
+            NSColor.labelColor.withAlphaComponent(0.25).setStroke()
+            let outline = NSBezierPath(ovalIn: rect.insetBy(dx: 0.25, dy: 0.25))
+            outline.lineWidth = 0.5
+            outline.stroke()
+        }
+    }
 }

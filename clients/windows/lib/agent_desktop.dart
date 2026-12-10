@@ -677,6 +677,26 @@ class _AgentPageState extends State<AgentPage>
         'pending': model.approval != null,
         'attention': model.error.isNotEmpty || model.phase == 'reconnecting',
       });
+      if (widget.macPreview) {
+        final view = model.networkView;
+        final rows = <String, NetworkDevice>{
+          for (final d in view?.devices ?? <NetworkDevice>[])
+            if (d.id != view?.localId) d.id: d,
+        };
+        final ordered = [
+          for (final id in _deviceOrder)
+            if (rows.containsKey(id)) rows.remove(id)!,
+          ...rows.values,
+        ];
+        await tray.invokeMethod<void>('devices', [
+          for (final d in ordered)
+            {
+              'id': d.id,
+              'name': d.name,
+              'presence': view?.fresh == true ? d.presence.name : 'unknown',
+            },
+        ]);
+      }
     } on PlatformException {
       // A failed tray update cannot change permissions or session state.
     } on MissingPluginException {
@@ -806,6 +826,7 @@ class _AgentPageState extends State<AgentPage>
   void reassemble() {
     super.reassemble();
     _ensureDirectory();
+    if (widget.macPreview) unawaited(_syncTray());
   }
 
   Future<void> _startCandidate() async {
@@ -1707,6 +1728,9 @@ class _AgentPageState extends State<AgentPage>
                       compact: true,
                       showPlatform: false,
                       order: _deviceOrder,
+                      onOrderChanged: widget.macPreview
+                          ? () => unawaited(_syncTray())
+                          : null,
                     ),
                     AgentPanelPage.settings => settingsBody(),
                     AgentPanelPage.config =>

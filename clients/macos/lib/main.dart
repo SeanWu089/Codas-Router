@@ -102,22 +102,6 @@ class MacServiceModel extends AgentModel {
       proxyUrl = data['proxy']?.toString() ?? proxyUrl;
       approvedRoots = paths(data['approvedRoots'], approvedRoots);
       requestedRoots = paths(data['requestedRoots'], requestedRoots);
-      try {
-        await menuBridge.invokeMethod<void>('devices', [
-          for (final device in networkView?.devices ?? <NetworkDevice>[])
-            if (device.id != networkView?.localId)
-              {
-                'name': device.name,
-                'presence': networkView?.fresh == true
-                    ? device.presence.name
-                    : 'unknown',
-              },
-        ]);
-      } on PlatformException {
-        // Menu-bar presentation is not an access grant.
-      } on MissingPluginException {
-        // Debug previews may run without the native menu bridge.
-      }
       return true;
     } catch (_) {
       error = 'LOCAL_RUNTIME_UNAVAILABLE';

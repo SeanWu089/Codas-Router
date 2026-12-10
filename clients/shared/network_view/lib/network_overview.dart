@@ -136,10 +136,12 @@ class NetworkOverviewPanel extends StatefulWidget {
     this.compact = false,
     this.showPlatform = true,
     this.order,
+    this.onOrderChanged,
   });
   final NetworkOverview? view;
   final bool compact, showPlatform;
   final List<String>? order;
+  final VoidCallback? onOrderChanged;
   @override
   State<NetworkOverviewPanel> createState() => _NetworkOverviewPanelState();
 }
@@ -175,6 +177,7 @@ class _NetworkOverviewPanelState extends State<NetworkOverviewPanel> {
         ..clear()
         ..addAll(ids);
     });
+    widget.onOrderChanged?.call();
   }
 
   Widget deviceList(List<NetworkDevice> rows) => DecoratedSliver(
