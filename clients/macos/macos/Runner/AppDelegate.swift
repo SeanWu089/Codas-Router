@@ -1,4 +1,5 @@
 import Cocoa
+import CoreFoundation
 import FlutterMacOS
 
 @main
@@ -10,6 +11,16 @@ class AppDelegate: FlutterAppDelegate {
   private var devices: [[String: Any]] = []
   private var connected = false
   private var enabled = false
+  private var uiGeneration = 1
+  private var nextUIID = 1
+  private var uiReady = false
+  private var previousUI: (FlutterViewController, FlutterMethodChannel, Int, [[String: Any]], Bool, Bool)?
+  private var presentationTimer: Timer?
+  private var panelSize = NSSize(width: 370, height: 480)
+  private let presentationDefaultsKey = "CodasPresentationDeviceOrder"
+  private var smoke: Bool { CommandLine.arguments.contains("--codas-ui-restart-smoke") }
+  private var orderMemory: [String] = []
+
 
   override func applicationDidFinishLaunching(_ notification: Notification) {
     // FlutterAppDelegate does not implement this optional NSApplicationDelegate callback.
@@ -36,31 +47,15 @@ class AppDelegate: FlutterAppDelegate {
       dotsView = view
     }
     updateIcon()
-    let bridge = FlutterMethodChannel(name: "codas/mac/menu", binaryMessenger: controller.engine.binaryMessenger)
-    channel = bridge
-    bridge.setMethodCallHandler { [weak self] call, result in
-      guard let self else { result(FlutterMethodNotImplemented); return }
-      switch call.method {
-      case "state":
-        if let state = call.arguments as? [String: Any] {
-          self.enabled = state["enabled"] as? Bool ?? false
-          self.connected = state["connected"] as? Bool ?? false
-        }
-        self.updateIcon()
-        result(nil)
-      case "devices":
-        self.devices = call.arguments as? [[String: Any]] ?? []
-        self.updateIcon()
-        result(nil)
-      case "exitApproved":
-        result(nil)
-        NSApp.terminate(nil)
-      default:
-        result(FlutterMethodNotImplemented)
-      }
+    bindUI(controller, generation: uiGeneration)
+    applyLocalPresentation()
+    presentationTimer = Timer.scheduledTimer(withTimeInterval: 1, repeats: true) { [weak self] _ in
+      self?.applyLocalPresentation()
     }
+    // Start the isolate without waiting for the first menu-bar click.
+    _ = controller.engine.run(withEntrypoint: nil)
     NSLog("CODAS_MENU_READY")
-    if CommandLine.arguments.contains("--codas-menu-smoke") {
+    if CommandLine.arguments.contains("--codas-menu-smoke") || smoke {
       DispatchQueue.main.async { [weak self] in
         guard let self else { return }
         let sample = (0..<6).map { ["id": "test-\($0)", "name": "Device \($0)", "presence": $0 == 0 ? "online" : "offline"] }
@@ -73,10 +68,152 @@ class AppDelegate: FlutterAppDelegate {
         self.togglePopover(nil)
         if self.popover.isShown {
           NSLog("CODAS_MENU_POPOVER_SHOWN")
-          self.popover.performClose(nil)
-          NSApp.terminate(nil)
+          if !self.smoke {
+            self.popover.performClose(nil)
+            NSApp.terminate(nil)
+          }
         }
       }
+    }
+  }
+
+  private func applyLocalPresentation() {
+    // Only bounded, display-only data; never read code, network, or permission settings.
+    guard !smoke, let root = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first,
+          let bundleID = Bundle.main.bundleIdentifier else { return }
+    let file = root.appendingPathComponent(bundleID).appendingPathComponent("ui-presentation.json")
+    guard let values = try? file.resourceValues(forKeys: [.isRegularFileKey, .isSymbolicLinkKey, .fileSizeKey]),
+          values.isRegularFile == true, values.isSymbolicLink != true,
+          let length = values.fileSize, length <= 4096,
+          let handle = try? FileHandle(forReadingFrom: file) else { return }
+    defer { try? handle.close() }
+    guard let bytes = try? handle.read(upToCount: 4097),
+          bytes.count <= 4096, let next = PanelPresentation.decode(bytes) else { return }
+    setPanelSize(next)
+  }
+
+  private func setPanelSize(_ next: NSSize) {
+    guard panelSize != next else { return }
+    panelSize = next
+    popover.contentSize = next
+    NSLog("CODAS_UI_PANEL_SIZE %d %d", Int(next.width), Int(next.height))
+  }
+
+  private func bindUI(_ controller: FlutterViewController, generation: Int) {
+    let bridge = FlutterMethodChannel(name: "codas/mac/menu", binaryMessenger: controller.engine.binaryMessenger)
+    channel = bridge
+    bridge.setMethodCallHandler { [weak self] call, result in
+      guard let self, generation == self.uiGeneration else {
+        result(FlutterError(code: "STALE_UI", message: nil, details: nil)); return
+      }
+      switch call.method {
+      case "state":
+        if let state = call.arguments as? [String: Any] {
+          self.enabled = state["enabled"] as? Bool ?? false
+          self.connected = state["connected"] as? Bool ?? false
+        }
+        self.updateIcon()
+        result(nil)
+      case "devices":
+        self.devices = call.arguments as? [[String: Any]] ?? []
+        self.updateIcon()
+        result(nil)
+      case "getDeviceOrder":
+        result(self.smoke ? self.orderMemory : UserDefaults.standard.stringArray(forKey: self.presentationDefaultsKey) ?? [])
+      case "saveDeviceOrder":
+        guard let ids = call.arguments as? [String], ids.count <= 500,
+              Set(ids).count == ids.count, ids.allSatisfy({ !$0.isEmpty && $0.utf8.count <= 512 }) else {
+          result(FlutterError(code: "INVALID_UI_ORDER", message: nil, details: nil)); return
+        }
+        if self.smoke { self.orderMemory = ids }
+        else { UserDefaults.standard.set(ids, forKey: self.presentationDefaultsKey) }
+        result(nil)
+      case "uiReady":
+        self.uiReady = true
+        result(nil)
+        NSLog("CODAS_UI_READY generation=%d", generation)
+        if let prior = self.previousUI {
+          if self.smoke {
+            guard let payload = call.arguments as? [String: Any],
+                  payload["order"] as? [String] == self.orderMemory else { return }
+            NSLog("CODAS_UI_ORDER_PRESERVED")
+          }
+          self.previousUI = nil
+          // Let the current message return before releasing the retired engine.
+          DispatchQueue.main.async {
+            prior.1.setMethodCallHandler(nil)
+            prior.0.engine.viewController = nil
+            prior.0.engine.shutDownEngine()
+            NSLog("CODAS_UI_RESTART_OK generation=%d", generation)
+            if self.smoke { NSApp.terminate(nil) }
+          }
+        } else if self.smoke && generation == 1 {
+          DispatchQueue.main.async {
+            guard PanelPresentation.decode(Data(#"{"width":370,"height":520}"#.utf8)) == NSSize(width: 370, height: 520),
+                  PanelPresentation.decode(Data(#"{"width":370,"height":999}"#.utf8)) == nil,
+                  PanelPresentation.decode(Data(#"{"width":370,"height":480,"allowAccess":true}"#.utf8)) == nil else { return }
+            self.setPanelSize(NSSize(width: 370, height: 520))
+            guard self.popover.contentSize.height == 520 else { return }
+            self.setPanelSize(NSSize(width: 370, height: 480))
+            NSLog("CODAS_UI_PRESENTATION_OK")
+            self.orderMemory = ["test-order-2", "test-order-1"]
+            self.restartUI()
+          }
+        }
+      case "restartUI":
+        guard self.uiReady, self.previousUI == nil else {
+          result(FlutterError(code: "UI_BUSY", message: nil, details: nil)); return
+        }
+        result(nil)
+        DispatchQueue.main.async { self.restartUI() }
+      case "exitApproved":
+        result(nil)
+        NSApp.terminate(nil)
+      default:
+        result(FlutterMethodNotImplemented)
+      }
+    }
+  }
+
+  private func restartUI() {
+    guard uiReady, previousUI == nil,
+          let old = popover.contentViewController as? FlutterViewController,
+          let oldChannel = channel else { return }
+    let wasShown = popover.isShown
+    let originalGeneration = uiGeneration
+    previousUI = (old, oldChannel, originalGeneration, devices, enabled, connected)
+    uiReady = false
+    nextUIID += 1
+    uiGeneration = nextUIID
+    let target = uiGeneration
+    let next = makeCodasUIController()
+    if wasShown { popover.performClose(nil) }
+    bindUI(next, generation: target)
+    next.view.frame = NSRect(origin: .zero, size: panelSize)
+    popover.contentViewController = next
+    popover.contentSize = panelSize
+    _ = next.engine.run(withEntrypoint: nil)
+    if wasShown { togglePopover(nil) }
+    DispatchQueue.main.asyncAfter(deadline: .now() + 30) { [weak self] in
+      guard let self, self.uiGeneration == target, let prior = self.previousUI else { return }
+      // Keep the last healthy controller if the replacement cannot report ready.
+      let shown = self.popover.isShown
+      if shown { self.popover.performClose(nil) }
+      self.channel?.setMethodCallHandler(nil)
+      self.popover.contentViewController = prior.0
+      self.popover.contentSize = self.panelSize
+      self.channel = prior.1
+      self.uiGeneration = prior.2
+      self.devices = prior.3
+      self.enabled = prior.4
+      self.connected = prior.5
+      self.updateIcon()
+      self.uiReady = true
+      self.previousUI = nil
+      next.engine.viewController = nil
+      next.engine.shutDownEngine()
+      if shown { self.togglePopover(nil) }
+      NSLog("CODAS_UI_RESTART_ROLLBACK")
     }
   }
 
@@ -111,6 +248,19 @@ class AppDelegate: FlutterAppDelegate {
   override func applicationSupportsSecureRestorableState(_ app: NSApplication) -> Bool { true }
 }
 
+
+enum PanelPresentation {
+  static func decode(_ bytes: Data) -> NSSize? {
+    guard bytes.count <= 4096,
+          let raw = try? JSONSerialization.jsonObject(with: bytes) as? [String: Any],
+          Set(raw.keys) == Set(["width", "height"]),
+          let w = raw["width"] as? NSNumber, let h = raw["height"] as? NSNumber,
+          CFGetTypeID(w) != CFBooleanGetTypeID(), CFGetTypeID(h) != CFBooleanGetTypeID(),
+          w.doubleValue.rounded() == w.doubleValue, h.doubleValue.rounded() == h.doubleValue,
+          (320.0...440.0).contains(w.doubleValue), (420.0...640.0).contains(h.doubleValue) else { return nil }
+    return NSSize(width: w.doubleValue, height: h.doubleValue)
+  }
+}
 
 enum CodasPeerArtwork {
     static let dots: [(CGFloat, CGFloat, CGFloat)] = [

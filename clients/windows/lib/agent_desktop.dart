@@ -139,6 +139,7 @@ class AgentModel extends ChangeNotifier {
 
   bool get enabled => _starting || _worker != null;
   bool get connected => phase == 'connected' && enabled;
+  bool get uiRestartAllowed => true;
 
   void changed() {
     if (!disposed) notifyListeners();
@@ -628,6 +629,8 @@ class _AgentPageState extends State<AgentPage>
   late final AgentModel model;
   LiveNetworkDirectory? _directory;
   final List<String> _deviceOrder = [];
+  bool _uiOrderReady = false;
+  bool _uiRestartBusy = false;
   late final AnimationController motion;
   final endpoint = TextEditingController();
   final root = TextEditingController();
@@ -677,7 +680,7 @@ class _AgentPageState extends State<AgentPage>
         'pending': model.approval != null,
         'attention': model.error.isNotEmpty || model.phase == 'reconnecting',
       });
-      if (widget.macPreview) {
+      if (widget.macPreview && _uiOrderReady) {
         final view = model.networkView;
         final rows = <String, NetworkDevice>{
           for (final d in view?.devices ?? <NetworkDevice>[])
@@ -701,6 +704,69 @@ class _AgentPageState extends State<AgentPage>
       // A failed tray update cannot change permissions or session state.
     } on MissingPluginException {
       // The old runner lacks native tray support; do not auto-enable anything.
+    }
+  }
+
+  // Display preferences only; the runtime remains the authority for permissions.
+  Future<void> _restoreUIOrder() async {
+    if (_uiOrderReady || !mounted) return;
+    try {
+      final ids = await tray.invokeListMethod<String>('getDeviceOrder');
+      if (!mounted) return;
+      _deviceOrder
+        ..clear()
+        ..addAll(ids ?? []);
+    } on PlatformException {
+      // An older shell may not provide presentation preferences.
+    } on MissingPluginException {
+      // Web preview / earlier native shell.
+    }
+    if (!mounted) return;
+    setState(() => _uiOrderReady = true);
+    await _syncTray();
+    try {
+      await tray.invokeMethod<void>('uiReady', {'order': _deviceOrder});
+    } on PlatformException {
+      // A retired UI generation is not allowed to modify the current shell.
+    } on MissingPluginException {}
+  }
+
+  Future<void> _saveUIOrder() async {
+    try {
+      await tray.invokeMethod<void>(
+        'saveDeviceOrder',
+        List<String>.of(_deviceOrder),
+      );
+    } on PlatformException {
+      // Keep the visible order, even if preferences cannot be persisted.
+    } on MissingPluginException {}
+    await _syncTray();
+  }
+
+  Future<void> _restartUI() async {
+    if (_uiRestartBusy || _exitBusy || _toggleBusy || !mounted) return;
+    if (!model.uiRestartAllowed ||
+        model.phase == 'stopping' ||
+        model.approval != null) {
+      ScaffoldMessenger.of(context)
+          .showSnackBar(const SnackBar(content: Text('请完成当前操作后再重新加载界面。')));
+      return;
+    }
+    setState(() => _uiRestartBusy = true);
+    try {
+      await _saveUIOrder();
+      if (!mounted || !model.uiRestartAllowed) return;
+      await tray.invokeMethod<void>('restartUI');
+    } on PlatformException {
+      if (mounted)
+        ScaffoldMessenger.of(context)
+            .showSnackBar(const SnackBar(content: Text('界面重新加载未完成，请重试。')));
+    } on MissingPluginException {
+      if (mounted)
+        ScaffoldMessenger.of(context)
+            .showSnackBar(const SnackBar(content: Text('当前版本尚不支持独立重新加载界面。')));
+    } finally {
+      if (mounted) setState(() => _uiRestartBusy = false);
     }
   }
 
@@ -791,7 +857,13 @@ class _AgentPageState extends State<AgentPage>
       tray.setMethodCallHandler(_handleTray);
       // The Windows runner may install its channel after Dart starts.
       WidgetsBinding.instance.addPostFrameCallback((_) {
-        if (mounted) unawaited(_syncTray());
+        if (mounted) {
+          if (widget.macPreview) {
+            unawaited(_restoreUIOrder());
+          } else {
+            unawaited(_syncTray());
+          }
+        }
       });
     }
     _ensureDirectory();
@@ -1710,6 +1782,13 @@ class _AgentPageState extends State<AgentPage>
       info('运行方式', widget.macPreview ? '独立 Mac 客户端' : '托盘面板'),
     ]),
     const SizedBox(height: 18),
+    if (widget.macPreview && nativeTray) ...[
+      OutlinedButton(
+        onPressed: _uiRestartBusy ? null : _restartUI,
+        child: const Text('重新加载界面'),
+      ),
+      const SizedBox(height: 6),
+    ],
     if (nativeTray)
       OutlinedButton(onPressed: _requestExit, child: const Text('退出 Codas')),
   ]);
@@ -1738,7 +1817,7 @@ class _AgentPageState extends State<AgentPage>
                       showPlatform: false,
                       order: _deviceOrder,
                       onOrderChanged: widget.macPreview
-                          ? () => unawaited(_syncTray())
+                          ? () => unawaited(_saveUIOrder())
                           : null,
                     ),
                     AgentPanelPage.settings => settingsBody(),

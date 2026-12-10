@@ -39,6 +39,9 @@ class MacServiceModel extends AgentModel {
       '${File(Platform.resolvedExecutable).parent.parent.path}/Resources/CodasRuntime';
   bool _running = false;
   bool _busy = false;
+  int _mutating = 0;
+  @override
+  bool get uiRestartAllowed => _mutating == 0;
   Timer? _timer;
   String stateDirectory = '', proxyUrl = '';
   List<String> approvedRoots = [], requestedRoots = ['~/Desktop'];
@@ -66,6 +69,16 @@ class MacServiceModel extends AgentModel {
       : prior;
 
   Future<bool> control(List<String> arguments) async {
+    final mutates = arguments.first != 'status';
+    if (mutates) _mutating++;
+    try {
+      return await _control(arguments);
+    } finally {
+      if (mutates) _mutating--;
+    }
+  }
+
+  Future<bool> _control(List<String> arguments) async {
     // Serialize UI mutations against status reads. No concurrent config writes.
     final deadline = DateTime.now().add(const Duration(seconds: 25));
     while (_busy &&

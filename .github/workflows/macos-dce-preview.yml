@@ -34,6 +34,7 @@ jobs:
           flutter analyze lib
           flutter build macos --release
           bash menu-smoke.sh "build/macos/Build/Products/Release/Codas DCE Preview.app"
+          bash ui-restart-smoke.sh "build/macos/Build/Products/Release/Codas DCE Preview.app"
       - name: Assemble and start the embedded backend
         working-directory: clients/macos
         run: bash build-preview.sh
@@ -70,6 +71,7 @@ jobs:
           test -d "$app"
           test ! -d "$app/Contents/Resources/CodasRuntime"
           bash menu-smoke.sh "$app"
+          bash ui-restart-smoke.sh "$app"
           codesign --verify --deep --strict "$app"
           mkdir -p dist
           ditto -c -k --sequesterRsrc --keepParent "$app" dist/Codas-Mac-Native-UI-Debug-arm64.zip
