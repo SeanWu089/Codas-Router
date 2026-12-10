@@ -2,7 +2,8 @@
 set -euo pipefail
 cd "$(dirname "$0")"
 app="$PWD/Codas DCE Preview.app"
-test "$(/usr/libexec/PlistBuddy -c 'Print CFBundleIdentifier' "$app/Contents/Info.plist")" = +  'com.codassol.codasDcePreview'
+bundle_id="$(/usr/libexec/PlistBuddy -c 'Print CFBundleIdentifier' "$app/Contents/Info.plist")"
+test "$bundle_id" = 'com.codassol.codasDcePreview'
 codesign --verify --deep --strict "$app"
 runtime="$app/Contents/Resources/CodasRuntime"
 test -x "$runtime/bin/node"

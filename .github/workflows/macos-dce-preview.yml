@@ -22,6 +22,7 @@ jobs:
         with:
           flutter-version: '3.47.5'
           channel: stable
+          cache: true
       - name: Build native Flutter client
         working-directory: clients/macos
         run: |
