@@ -5,12 +5,14 @@ export class AgentHub {
   #waiters = new Map();
   #pending = new Map();
   #streams = new Map();
+  #revoked = new Set();
   #clock;
   constructor({ clock = () => performance.now() } = {}) { this.#clock = clock; }
 
   // One authenticated task consumer per device. In particular, replacing a
   // live stream could silently route a job to the wrong/old connection.
   subscribe(deviceId, deliver, close = () => {}, { leaseMs = 0, previousStreamId } = {}) {
+    if (this.#revoked.has(deviceId)) throw Object.assign(new Error("Device revoked"), { code: "DEVICE_REVOKED" });
     this.expireStream(deviceId);
     const previous = this.#streams.get(deviceId);
     // Only the authenticated device possessing the exact leased stream ID can
@@ -83,7 +85,25 @@ export class AgentHub {
     if (queue.length === 0) this.#queues.delete(deviceId);
   }
 
+  revokeDevice(deviceId) {
+    this.#revoked.add(deviceId);
+    const stream = this.#streams.get(deviceId);
+    this.#streams.delete(deviceId);
+    try { stream?.close(); } catch {}
+    const waiter = this.#waiters.get(deviceId);
+    this.#waiters.delete(deviceId);
+    waiter?.(null);
+    this.#queues.delete(deviceId);
+    for (const [jobId, pending] of this.#pending) {
+      if (pending.deviceId !== deviceId) continue;
+      this.fail(deviceId, jobId, { code: "DEVICE_REVOKED", message: "Device access revoked" });
+    }
+  }
+
+  allowDevice(deviceId) { this.#revoked.delete(deviceId); }
+
   enqueue(deviceId, payload, { timeoutMs = 30_000 } = {}) {
+    if (this.#revoked.has(deviceId)) return Promise.reject(Object.assign(new Error("Device revoked"), { code: "DEVICE_REVOKED" }));
     if (!Number.isSafeInteger(timeoutMs) || timeoutMs < 1 || timeoutMs > 3_600_000) {
       throw new RangeError("Agent job timeout must be 1ms–1 hour");
     }
@@ -132,6 +152,7 @@ export class AgentHub {
   }
 
   async poll(deviceId, { timeoutMs = 25_000 } = {}) {
+    if (this.#revoked.has(deviceId)) throw Object.assign(new Error("Device revoked"), { code: "DEVICE_REVOKED" });
     this.expireStream(deviceId);
     if (this.#streams.has(deviceId) || this.#waiters.has(deviceId)) {
       throw Object.assign(new Error("Agent already has a task consumer"), {

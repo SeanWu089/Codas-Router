@@ -1,0 +1,10 @@
+{
+  "$schema": "node_modules/wrangler/config-schema.json",
+  "name": "codas-dce-journal-v2-test",
+  "main": "worker.js",
+  "compatibility_date": "2026-10-12",
+  "compatibility_flags": ["nodejs_compat"],
+  "workers_dev": false,
+  "durable_objects": {"bindings": [{"name":"DCE_JOURNAL","class_name":"CodasDceJournal"},{"name":"DCE_OAUTH_AUTHORITY","class_name":"CodasDceOAuthAuthority"}]},
+  "migrations": [{"tag":"v1","new_sqlite_classes":["CodasDceJournal"]},{"tag":"v2","new_sqlite_classes":["CodasDceOAuthAuthority"]}]
+}

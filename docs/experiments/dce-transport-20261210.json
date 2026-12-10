@@ -1,0 +1,680 @@
+{
+  "date": "2026-12-10",
+  "scope": "Loopback protocol comparison only, synthetic auth and clock, actual DCE election and file fixture; wss label denotes cleartext WebSocket in this fixture",
+  "mac": [
+    {
+      "environment": {
+        "node": "v22.23.2",
+        "platform": "darwin",
+        "order": 0,
+        "transport": "loopback cleartext HTTP/WS; not TLS, WAN or Cloudflare",
+        "fixture": "synthetic membership, auth and file reads; real DCE election implementation"
+      },
+      "rows": [
+        {
+          "mode": "http",
+          "sequential": {
+            "samples": 120,
+            "p50Ms": 1.59,
+            "p95Ms": 1.834,
+            "p99Ms": 2.329,
+            "resultPosts": 0,
+            "applicationMessages": 240,
+            "applicationJsonBytes": 45240
+          },
+          "concurrent": {
+            "samples": 64,
+            "p50Ms": 2.892,
+            "p95Ms": 6.163
+          },
+          "connectMs": null,
+          "reconnectMs": null,
+          "checks": [
+            "no-leader-denied",
+            "same-leader-read",
+            "a-to-b-to-a",
+            "nonpreempt",
+            "lost-reply-no-retry",
+            "stale-response-fenced",
+            "wrong-operation-denied",
+            "pending-revision-denied"
+          ]
+        },
+        {
+          "mode": "sse",
+          "sequential": {
+            "samples": 120,
+            "p50Ms": 2.804,
+            "p95Ms": 3.432,
+            "p99Ms": 5.431,
+            "resultPosts": 120,
+            "applicationMessages": 240,
+            "applicationJsonBytes": 74040
+          },
+          "concurrent": {
+            "samples": 64,
+            "p50Ms": 3.342,
+            "p95Ms": 10.975
+          },
+          "connectMs": [
+            9.237,
+            0.72
+          ],
+          "reconnectMs": 1.206,
+          "checks": [
+            "no-leader-denied",
+            "same-leader-read",
+            "a-to-b-to-a",
+            "nonpreempt",
+            "lost-reply-no-retry",
+            "stale-response-fenced",
+            "wrong-operation-denied",
+            "pending-revision-denied",
+            "wrong-session-denied",
+            "duplicate-and-unauthenticated-denied",
+            "disconnect-fail-closed",
+            "reconnect-restored"
+          ]
+        },
+        {
+          "mode": "wss",
+          "sequential": {
+            "samples": 120,
+            "p50Ms": 0.212,
+            "p95Ms": 0.381,
+            "p99Ms": 0.487,
+            "resultPosts": 0,
+            "applicationMessages": 240,
+            "applicationJsonBytes": 74040
+          },
+          "concurrent": {
+            "samples": 64,
+            "p50Ms": 0.52,
+            "p95Ms": 0.652
+          },
+          "connectMs": [
+            8.226,
+            1.085
+          ],
+          "reconnectMs": 2.453,
+          "checks": [
+            "no-leader-denied",
+            "same-leader-read",
+            "a-to-b-to-a",
+            "nonpreempt",
+            "lost-reply-no-retry",
+            "stale-response-fenced",
+            "wrong-operation-denied",
+            "pending-revision-denied",
+            "wrong-session-denied",
+            "duplicate-and-unauthenticated-denied",
+            "disconnect-fail-closed",
+            "reconnect-restored"
+          ]
+        }
+      ]
+    },
+    {
+      "environment": {
+        "node": "v22.23.2",
+        "platform": "darwin",
+        "order": 1,
+        "transport": "loopback cleartext HTTP/WS; not TLS, WAN or Cloudflare",
+        "fixture": "synthetic membership, auth and file reads; real DCE election implementation"
+      },
+      "rows": [
+        {
+          "mode": "sse",
+          "sequential": {
+            "samples": 120,
+            "p50Ms": 1.552,
+            "p95Ms": 1.705,
+            "p99Ms": 2.084,
+            "resultPosts": 120,
+            "applicationMessages": 240,
+            "applicationJsonBytes": 74040
+          },
+          "concurrent": {
+            "samples": 64,
+            "p50Ms": 2.474,
+            "p95Ms": 2.888
+          },
+          "connectMs": [
+            3.636,
+            0.617
+          ],
+          "reconnectMs": 1.805,
+          "checks": [
+            "no-leader-denied",
+            "same-leader-read",
+            "a-to-b-to-a",
+            "nonpreempt",
+            "lost-reply-no-retry",
+            "stale-response-fenced",
+            "wrong-operation-denied",
+            "pending-revision-denied",
+            "wrong-session-denied",
+            "duplicate-and-unauthenticated-denied",
+            "disconnect-fail-closed",
+            "reconnect-restored"
+          ]
+        },
+        {
+          "mode": "wss",
+          "sequential": {
+            "samples": 120,
+            "p50Ms": 0.141,
+            "p95Ms": 0.296,
+            "p99Ms": 0.448,
+            "resultPosts": 0,
+            "applicationMessages": 240,
+            "applicationJsonBytes": 74040
+          },
+          "concurrent": {
+            "samples": 64,
+            "p50Ms": 0.314,
+            "p95Ms": 0.382
+          },
+          "connectMs": [
+            9.027,
+            0.839
+          ],
+          "reconnectMs": 1.581,
+          "checks": [
+            "no-leader-denied",
+            "same-leader-read",
+            "a-to-b-to-a",
+            "nonpreempt",
+            "lost-reply-no-retry",
+            "stale-response-fenced",
+            "wrong-operation-denied",
+            "pending-revision-denied",
+            "wrong-session-denied",
+            "duplicate-and-unauthenticated-denied",
+            "disconnect-fail-closed",
+            "reconnect-restored"
+          ]
+        },
+        {
+          "mode": "http",
+          "sequential": {
+            "samples": 120,
+            "p50Ms": 2.734,
+            "p95Ms": 3.368,
+            "p99Ms": 3.817,
+            "resultPosts": 0,
+            "applicationMessages": 240,
+            "applicationJsonBytes": 45240
+          },
+          "concurrent": {
+            "samples": 64,
+            "p50Ms": 4.438,
+            "p95Ms": 14.808
+          },
+          "connectMs": null,
+          "reconnectMs": null,
+          "checks": [
+            "no-leader-denied",
+            "same-leader-read",
+            "a-to-b-to-a",
+            "nonpreempt",
+            "lost-reply-no-retry",
+            "stale-response-fenced",
+            "wrong-operation-denied",
+            "pending-revision-denied"
+          ]
+        }
+      ]
+    },
+    {
+      "environment": {
+        "node": "v22.23.2",
+        "platform": "darwin",
+        "order": 2,
+        "transport": "loopback cleartext HTTP/WS; not TLS, WAN or Cloudflare",
+        "fixture": "synthetic membership, auth and file reads; real DCE election implementation"
+      },
+      "rows": [
+        {
+          "mode": "wss",
+          "sequential": {
+            "samples": 120,
+            "p50Ms": 0.121,
+            "p95Ms": 0.174,
+            "p99Ms": 0.248,
+            "resultPosts": 0,
+            "applicationMessages": 240,
+            "applicationJsonBytes": 74040
+          },
+          "concurrent": {
+            "samples": 64,
+            "p50Ms": 0.325,
+            "p95Ms": 0.564
+          },
+          "connectMs": [
+            3.875,
+            0.706
+          ],
+          "reconnectMs": 1.85,
+          "checks": [
+            "no-leader-denied",
+            "same-leader-read",
+            "a-to-b-to-a",
+            "nonpreempt",
+            "lost-reply-no-retry",
+            "stale-response-fenced",
+            "wrong-operation-denied",
+            "pending-revision-denied",
+            "wrong-session-denied",
+            "duplicate-and-unauthenticated-denied",
+            "disconnect-fail-closed",
+            "reconnect-restored"
+          ]
+        },
+        {
+          "mode": "http",
+          "sequential": {
+            "samples": 120,
+            "p50Ms": 1.652,
+            "p95Ms": 2.088,
+            "p99Ms": 3.034,
+            "resultPosts": 0,
+            "applicationMessages": 240,
+            "applicationJsonBytes": 45240
+          },
+          "concurrent": {
+            "samples": 64,
+            "p50Ms": 2.796,
+            "p95Ms": 3.606
+          },
+          "connectMs": null,
+          "reconnectMs": null,
+          "checks": [
+            "no-leader-denied",
+            "same-leader-read",
+            "a-to-b-to-a",
+            "nonpreempt",
+            "lost-reply-no-retry",
+            "stale-response-fenced",
+            "wrong-operation-denied",
+            "pending-revision-denied"
+          ]
+        },
+        {
+          "mode": "sse",
+          "sequential": {
+            "samples": 120,
+            "p50Ms": 2.728,
+            "p95Ms": 3.709,
+            "p99Ms": 6.144,
+            "resultPosts": 120,
+            "applicationMessages": 240,
+            "applicationJsonBytes": 74040
+          },
+          "concurrent": {
+            "samples": 64,
+            "p50Ms": 5.023,
+            "p95Ms": 6.743
+          },
+          "connectMs": [
+            4.531,
+            0.759
+          ],
+          "reconnectMs": 2.315,
+          "checks": [
+            "no-leader-denied",
+            "same-leader-read",
+            "a-to-b-to-a",
+            "nonpreempt",
+            "lost-reply-no-retry",
+            "stale-response-fenced",
+            "wrong-operation-denied",
+            "pending-revision-denied",
+            "wrong-session-denied",
+            "duplicate-and-unauthenticated-denied",
+            "disconnect-fail-closed",
+            "reconnect-restored"
+          ]
+        }
+      ]
+    }
+  ],
+  "windows": [
+    {
+      "environment": {
+        "node": "v24.21.0",
+        "platform": "win32",
+        "order": 0,
+        "transport": "loopback cleartext HTTP/WS; not TLS, WAN or Cloudflare",
+        "fixture": "synthetic membership, auth and file reads; real DCE election implementation"
+      },
+      "rows": [
+        {
+          "mode": "http",
+          "sequential": {
+            "samples": 120,
+            "p50Ms": 0.911,
+            "p95Ms": 1.282,
+            "p99Ms": 1.893,
+            "resultPosts": 0,
+            "applicationMessages": 240,
+            "applicationJsonBytes": 45240
+          },
+          "concurrent": {
+            "samples": 64,
+            "p50Ms": 2.868,
+            "p95Ms": 9.932
+          },
+          "connectMs": null,
+          "reconnectMs": null,
+          "checks": [
+            "no-leader-denied",
+            "same-leader-read",
+            "a-to-b-to-a",
+            "nonpreempt",
+            "lost-reply-no-retry",
+            "stale-response-fenced",
+            "wrong-operation-denied",
+            "pending-revision-denied"
+          ]
+        },
+        {
+          "mode": "sse",
+          "sequential": {
+            "samples": 120,
+            "p50Ms": 0.897,
+            "p95Ms": 1.212,
+            "p99Ms": 2.068,
+            "resultPosts": 120,
+            "applicationMessages": 240,
+            "applicationJsonBytes": 74040
+          },
+          "concurrent": {
+            "samples": 64,
+            "p50Ms": 3.046,
+            "p95Ms": 8.454
+          },
+          "connectMs": [
+            7.203,
+            1.249
+          ],
+          "reconnectMs": 1.546,
+          "checks": [
+            "no-leader-denied",
+            "same-leader-read",
+            "a-to-b-to-a",
+            "nonpreempt",
+            "lost-reply-no-retry",
+            "stale-response-fenced",
+            "wrong-operation-denied",
+            "pending-revision-denied",
+            "wrong-session-denied",
+            "duplicate-and-unauthenticated-denied",
+            "disconnect-fail-closed",
+            "reconnect-restored"
+          ]
+        },
+        {
+          "mode": "wss",
+          "sequential": {
+            "samples": 120,
+            "p50Ms": 0.251,
+            "p95Ms": 0.451,
+            "p99Ms": 0.53,
+            "resultPosts": 0,
+            "applicationMessages": 240,
+            "applicationJsonBytes": 74040
+          },
+          "concurrent": {
+            "samples": 64,
+            "p50Ms": 0.682,
+            "p95Ms": 0.933
+          },
+          "connectMs": [
+            6.091,
+            1.304
+          ],
+          "reconnectMs": 1.507,
+          "checks": [
+            "no-leader-denied",
+            "same-leader-read",
+            "a-to-b-to-a",
+            "nonpreempt",
+            "lost-reply-no-retry",
+            "stale-response-fenced",
+            "wrong-operation-denied",
+            "pending-revision-denied",
+            "wrong-session-denied",
+            "duplicate-and-unauthenticated-denied",
+            "disconnect-fail-closed",
+            "reconnect-restored"
+          ]
+        }
+      ]
+    },
+    {
+      "environment": {
+        "node": "v24.21.0",
+        "platform": "win32",
+        "order": 1,
+        "transport": "loopback cleartext HTTP/WS; not TLS, WAN or Cloudflare",
+        "fixture": "synthetic membership, auth and file reads; real DCE election implementation"
+      },
+      "rows": [
+        {
+          "mode": "sse",
+          "sequential": {
+            "samples": 120,
+            "p50Ms": 1.007,
+            "p95Ms": 1.438,
+            "p99Ms": 2.08,
+            "resultPosts": 120,
+            "applicationMessages": 240,
+            "applicationJsonBytes": 74040
+          },
+          "concurrent": {
+            "samples": 64,
+            "p50Ms": 3.879,
+            "p95Ms": 8.965
+          },
+          "connectMs": [
+            11.759,
+            1.373
+          ],
+          "reconnectMs": 4.606,
+          "checks": [
+            "no-leader-denied",
+            "same-leader-read",
+            "a-to-b-to-a",
+            "nonpreempt",
+            "lost-reply-no-retry",
+            "stale-response-fenced",
+            "wrong-operation-denied",
+            "pending-revision-denied",
+            "wrong-session-denied",
+            "duplicate-and-unauthenticated-denied",
+            "disconnect-fail-closed",
+            "reconnect-restored"
+          ]
+        },
+        {
+          "mode": "wss",
+          "sequential": {
+            "samples": 120,
+            "p50Ms": 0.228,
+            "p95Ms": 0.416,
+            "p99Ms": 0.561,
+            "resultPosts": 0,
+            "applicationMessages": 240,
+            "applicationJsonBytes": 74040
+          },
+          "concurrent": {
+            "samples": 64,
+            "p50Ms": 0.609,
+            "p95Ms": 0.809
+          },
+          "connectMs": [
+            10.794,
+            2.141
+          ],
+          "reconnectMs": 3.992,
+          "checks": [
+            "no-leader-denied",
+            "same-leader-read",
+            "a-to-b-to-a",
+            "nonpreempt",
+            "lost-reply-no-retry",
+            "stale-response-fenced",
+            "wrong-operation-denied",
+            "pending-revision-denied",
+            "wrong-session-denied",
+            "duplicate-and-unauthenticated-denied",
+            "disconnect-fail-closed",
+            "reconnect-restored"
+          ]
+        },
+        {
+          "mode": "http",
+          "sequential": {
+            "samples": 120,
+            "p50Ms": 0.815,
+            "p95Ms": 1.051,
+            "p99Ms": 1.395,
+            "resultPosts": 0,
+            "applicationMessages": 240,
+            "applicationJsonBytes": 45240
+          },
+          "concurrent": {
+            "samples": 64,
+            "p50Ms": 3.026,
+            "p95Ms": 8.954
+          },
+          "connectMs": null,
+          "reconnectMs": null,
+          "checks": [
+            "no-leader-denied",
+            "same-leader-read",
+            "a-to-b-to-a",
+            "nonpreempt",
+            "lost-reply-no-retry",
+            "stale-response-fenced",
+            "wrong-operation-denied",
+            "pending-revision-denied"
+          ]
+        }
+      ]
+    },
+    {
+      "environment": {
+        "node": "v24.21.0",
+        "platform": "win32",
+        "order": 2,
+        "transport": "loopback cleartext HTTP/WS; not TLS, WAN or Cloudflare",
+        "fixture": "synthetic membership, auth and file reads; real DCE election implementation"
+      },
+      "rows": [
+        {
+          "mode": "wss",
+          "sequential": {
+            "samples": 120,
+            "p50Ms": 0.331,
+            "p95Ms": 0.501,
+            "p99Ms": 0.595,
+            "resultPosts": 0,
+            "applicationMessages": 240,
+            "applicationJsonBytes": 74040
+          },
+          "concurrent": {
+            "samples": 64,
+            "p50Ms": 0.667,
+            "p95Ms": 0.808
+          },
+          "connectMs": [
+            8.699,
+            1.85
+          ],
+          "reconnectMs": 3.967,
+          "checks": [
+            "no-leader-denied",
+            "same-leader-read",
+            "a-to-b-to-a",
+            "nonpreempt",
+            "lost-reply-no-retry",
+            "stale-response-fenced",
+            "wrong-operation-denied",
+            "pending-revision-denied",
+            "wrong-session-denied",
+            "duplicate-and-unauthenticated-denied",
+            "disconnect-fail-closed",
+            "reconnect-restored"
+          ]
+        },
+        {
+          "mode": "http",
+          "sequential": {
+            "samples": 120,
+            "p50Ms": 0.893,
+            "p95Ms": 1.237,
+            "p99Ms": 1.679,
+            "resultPosts": 0,
+            "applicationMessages": 240,
+            "applicationJsonBytes": 45240
+          },
+          "concurrent": {
+            "samples": 64,
+            "p50Ms": 3.131,
+            "p95Ms": 8.315
+          },
+          "connectMs": null,
+          "reconnectMs": null,
+          "checks": [
+            "no-leader-denied",
+            "same-leader-read",
+            "a-to-b-to-a",
+            "nonpreempt",
+            "lost-reply-no-retry",
+            "stale-response-fenced",
+            "wrong-operation-denied",
+            "pending-revision-denied"
+          ]
+        },
+        {
+          "mode": "sse",
+          "sequential": {
+            "samples": 120,
+            "p50Ms": 0.885,
+            "p95Ms": 1.263,
+            "p99Ms": 1.76,
+            "resultPosts": 120,
+            "applicationMessages": 240,
+            "applicationJsonBytes": 74040
+          },
+          "concurrent": {
+            "samples": 64,
+            "p50Ms": 3.32,
+            "p95Ms": 7.12
+          },
+          "connectMs": [
+            8.135,
+            0.944
+          ],
+          "reconnectMs": 1.477,
+          "checks": [
+            "no-leader-denied",
+            "same-leader-read",
+            "a-to-b-to-a",
+            "nonpreempt",
+            "lost-reply-no-retry",
+            "stale-response-fenced",
+            "wrong-operation-denied",
+            "pending-revision-denied",
+            "wrong-session-denied",
+            "duplicate-and-unauthenticated-denied",
+            "disconnect-fail-closed",
+            "reconnect-restored"
+          ]
+        }
+      ]
+    }
+  ]
+}

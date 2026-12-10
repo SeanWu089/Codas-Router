@@ -1,0 +1,64 @@
+// Shared WSS transport, promoted unchanged from the physical handoff probe.
+// The native owner supplies existing enrolled identity and local consent.
+import {WebSocket} from 'ws';
+import {HttpsProxyAgent} from 'https-proxy-agent';
+import {setTimeout as delay} from 'node:timers/promises';
+import {isNodeId} from './network-identity.js';
+import {validRoute,validMessageId,parseWssMessage,encodeWssMessage,decodeWssBody,readWssBody,safeHeaders,WSS_MAX_RESPONSE_BODY,WSS_MAX_FRAME,WSS_TIMEOUT_MS} from './dce-wss-protocol.js';
+
+export function startDceWssMember({issuer,nodeId,secret,service,client,active,proxy,onState=()=>{},fetchFn=fetch,clock=Date.now}={}){
+  const endpoint=new URL(issuer),origin=new URL(service.origin);
+  if(endpoint.protocol!=='https:'||endpoint.origin!==issuer||endpoint.username||endpoint.password||origin.protocol!=='http:'||origin.hostname!=='127.0.0.1'||origin.pathname!=='/'||origin.search||origin.hash||!isNodeId(nodeId)||! /^[a-f0-9]{64}$/.test(secret??'')||typeof active!=='function')throw Error('explicit DCE member configuration required');
+  let agent;if(proxy){const p=new URL(proxy);if(!['http:','https:'].includes(p.protocol)||p.username||p.password||p.search||p.hash||p.pathname!=='/')throw Error('invalid proxy');agent=new HttpsProxyAgent(p);}
+  const url=new URL('/v2/connect',issuer);url.protocol='wss:';
+  let stopped=false,socket=null,job=null;const isActive=()=>!stopped&&active();
+  async function handle(ws,msg,seen){
+    if(!isActive()||ws!==socket||msg.type!=='request'||!validMessageId(msg.id)||!validRoute(msg.route)||msg.route.nodeId!==nodeId||!Number.isSafeInteger(msg.deadline)||msg.deadline<=clock()||msg.deadline-clock()>WSS_TIMEOUT_MS+5000||seen.has(msg.id))return;
+    // A bounded, per-session replay floor; close rather than evict IDs.
+    if(seen.size>=4096){ws.close(1008,'session limit');return;}seen.add(msg.id);
+    const reply=(status,error)=>({status,headers:{'content-type':'application/json'},body:Buffer.from(JSON.stringify({error})).toString('base64')});
+    let response;
+    if(job)response=reply(503,'local_busy');
+    else{
+      const controller=new AbortController();job={ws,controller};const timer=setTimeout(()=>controller.abort(),Math.max(1,msg.deadline-clock()));
+      try{
+        const body=decodeWssBody(msg.body),headers=safeHeaders(msg.headers,'request');
+        const state=await client.request('status');
+        const status=service.status();
+        if(!isActive()||socket!==ws||controller.signal.aborted||state?.pending||state?.leaderNodeId!==nodeId||state.epoch!==msg.route.epoch||state.leaseExpiresAt<=clock()||state.latest?.revision!==msg.route.revision||state.latest?.digest!==msg.route.digest||status.role!=='core'||status.epoch!==msg.route.epoch)response=reply(503,'core_authority_unavailable');
+        else{
+          // Fixed loopback path only. Existing local Router checks live
+          // authority, OAuth revocation, allowed root and exact tool policy.
+          const r=await fetchFn(origin.origin+'/mcp',{method:'POST',headers,body,redirect:'error',signal:controller.signal});
+          response={status:r.status,headers:safeHeaders(r.headers,'response'),body:await readWssBody(r,WSS_MAX_RESPONSE_BODY)};
+          // Scoped acceptance diagnostics: fixed tool names, status, and
+          // allowlisted error categories only; never log arguments/results.
+          try{const req=JSON.parse(body.toString('utf8'));const name=req.params?.name;if(['codas_dce_status','codassol_list_devices','open_workspace','read'].includes(name)){
+            let code='none';if(r.status>=400){try{const e=JSON.parse(decodeWssBody(response.body).toString('utf8')).error;code=['DEVICE_OFFLINE','DEVICE_NOT_FOUND','PATH_NOT_ON_DEVICE','WORKSPACE_NOT_FOUND','WORKSPACE_BINDING_CONFLICT','dce_local_scope_denied','core_authority_unavailable','local_authorization_unavailable','mcp_routing_failed','invalid_token'].includes(e)?e:'other';}catch{code='unparsed';}}
+            console.log(JSON.stringify({event:'dce-wss-call',tool:name,http:r.status,error:code,epoch:msg.route.epoch,correlation_id:msg.id,format:(r.headers.get('content-type')??'').includes('text/event-stream')?'sse':'other'}));
+          }}catch{}
+          // Log only the diagnostic receipt and broker correlation, never
+          // the public bearer, request payload, or arbitrary tool output.
+          if(r.status===200){try{const request=JSON.parse(body.toString('utf8'));if(request.method==='tools/call'&&request.params?.name==='codas_dce_status'){const data=JSON.parse(decodeWssBody(response.body).toString('utf8')).result?.structuredContent;if(validMessageId(data?.receipt_id)&&data.epoch===msg.route.epoch&&data.architecture==='DCE')console.log(JSON.stringify({event:'dce-wss-receipt',receipt_id:data.receipt_id,epoch:msg.route.epoch,correlation_id:msg.id}));}}catch{}}
+        }
+      }catch(e){const code=e?.code==='wss_body_limit'?'upstream_response_too_large':'upstream_outcome_unknown';console.log(JSON.stringify({event:'dce-wss-failure',error:code,epoch:msg.route.epoch,correlation_id:msg.id}));response=reply(502,code);}
+      finally{clearTimeout(timer);if(job?.controller===controller)job=null;}
+    }
+    if(!isActive()||socket!==ws||ws.readyState!==WebSocket.OPEN||clock()>=msg.deadline)return;
+    try{if(ws.bufferedAmount>WSS_MAX_FRAME)throw Error('backpressure');ws.send(encodeWssMessage({type:'result',id:msg.id,route:msg.route,response}));}catch{ws.close(1011,'response unavailable');}
+  }
+  const done=(async()=>{
+    let attempt=0;
+    while(isActive()){
+      await new Promise(resolve=>{
+        const ws=new WebSocket(url,{headers:{authorization:'Bearer '+secret,'x-codassol-installation-id':nodeId},agent,handshakeTimeout:8000,maxPayload:WSS_MAX_FRAME,perMessageDeflate:false,followRedirects:false});socket=ws;let ready=false,lastPong=clock();const seen=new Set();
+        const keepalive=setInterval(()=>{if(!isActive()||clock()-lastPong>45000){ws.terminate();return;}if(ws.readyState===WebSocket.OPEN)ws.send('ping');},15000);keepalive.unref?.();
+        ws.on('message',(data,binary)=>{try{if(binary)throw Error('binary');if(data.toString()==='pong'){lastPong=clock();return;}const msg=parseWssMessage(data.toString());if(msg.type==='ready'&&msg.version===1&&!ready){ready=true;attempt=0;onState('connected');return;}if(ready)void handle(ws,msg,seen).catch(()=>ws.close(1011,'handler unavailable'));}catch{ws.close(1008,'invalid message');}});
+        ws.on('error',()=>{});
+        ws.once('close',()=>{clearInterval(keepalive);if(job?.ws===ws)job.controller.abort();if(socket===ws)socket=null;onState('disconnected');resolve();});
+      });
+      if(isActive())await delay(Math.min(5000,250*2**Math.min(attempt++,4))+Math.floor(Math.random()*200));
+    }
+  })();
+  return {async stop(){stopped=true;job?.controller.abort();socket?.terminate();await done;agent?.destroy();}};
+}

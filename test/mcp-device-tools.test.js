@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { addRouterTools, deviceSnapshot } from "../src/mcp-device-tools.js";
+import { addRouterTools, deviceSnapshot, dceAcceptanceTools } from "../src/mcp-device-tools.js";
 import { DeviceRegistry } from "../src/device-registry.js";
 
 test("tools/list adds read-only device discovery and safe device selector to open_workspace", () => {
@@ -17,11 +17,14 @@ test("tools/list adds read-only device discovery and safe device selector to ope
   assert.equal(augmented.result.tools[2].name, "codassol_list_devices");
   assert.equal(augmented.result.tools[2].annotations.readOnlyHint, true);
   assert.equal(addRouterTools(augmented).result.tools.length, 3);
+  assert.deepEqual(dceAcceptanceTools().map(t=>t.name),['codas_dce_status','codassol_list_devices','open_workspace','read']);
+  assert.ok(dceAcceptanceTools().every(t=>t.annotations.readOnlyHint));
+  assert.ok(!augmented.result.tools.some(t=>t.name==='codas_dce_status'));
 });
 
 test("device discovery distinguishes local reachability, unknown agent backend and offline peers", () => {
   const devices = new DeviceRegistry();
-  devices.register({ id: "local", platform: "darwin", presence: "static", roots: ["/Users/Sean"] });
+  devices.register({ id: "local", platform: "darwin", presence: "static", roots: ["/Users/fixture-user"] });
   devices.register({ id: "wins", platform: "win32", presence: "static", roots: [] });
   devices.register({ id: "peer", platform: "win32", presence: "static", enabled: false });
   const entries = [

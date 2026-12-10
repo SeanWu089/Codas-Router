@@ -1,0 +1,98 @@
+import {createPublicKey,createHash,randomBytes} from 'node:crypto';
+import {PublicOAuthPkceGrants} from './ingress/public-oauth-pkce.js';
+import {RefreshTokenRotation} from './ingress/refresh-token-rotation.js';
+import {OAuthDynamicClients,normalizePublicClientMetadata} from './ingress/oauth-dynamic-clients.js';
+import {createPublicMcpAccess} from './dce-public-mcp-access.js';
+
+const headers={'cache-control':'no-store',pragma:'no-cache','referrer-policy':'no-referrer','x-content-type-options':'nosniff'};
+const json=(value,status=200)=>Response.json(value,{status,headers});
+const fields=['client_id','redirect_uri','response_type','scope','code_challenge','code_challenge_method','resource','state'];
+const esc=s=>String(s).replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+const fail=()=>Object.assign(Error('Invalid request'),{code:'invalid_request'});
+async function body(request,type){
+  if(request.headers.get('content-type')?.split(';')[0].trim()!==type)throw fail();
+  const reader=request.body?.getReader();if(!reader)throw fail();
+  let bytes=0,raw='';const d=new TextDecoder();
+  try{for(;;){const {value,done}=await reader.read();if(done)break;bytes+=value.byteLength;if(bytes>8192)throw fail();raw+=d.decode(value,{stream:true});}return raw+d.decode();}finally{await reader.cancel().catch(()=>{});reader.releaseLock();}
+}
+function params(value,allowed){const p=new URLSearchParams(value),seen=new Set();for(const [k,v] of p){if(seen.has(k)||!allowed.includes(k)||v.length>2048)throw fail();seen.add(k);}return p;}
+
+// This issuer is intentionally independent of Core and its private backend
+// credentials. The caller MUST supply an authenticated, explicitly approving
+// owner-consent adapter; no default approval or public approval-code minting.
+// All stores must be durable and serialized by the independent authority.
+export function createDceOAuthService({issuer,keyId,privateKey,ownerSubject,authenticateOwner,authority,redirectOrigins,clock=Date.now}={}){
+  if(typeof authority!=='function'||typeof authenticateOwner!=='function'||typeof ownerSubject!=='string'||!ownerSubject.trim()||!Array.isArray(redirectOrigins)||!redirectOrigins.length)throw Error('Explicit independent OAuth owner approval and stores required');
+  const redirects=new Set(redirectOrigins.map(value=>{const u=new URL(value);if(u.origin!==value||u.protocol!=='https:'||u.username||u.password)throw Error('Pinned HTTPS callback origin required');return u.origin;}));
+  const refresh=new RefreshTokenRotation({authority:authority('refresh'),clock});
+  const clients=new OAuthDynamicClients({authority:authority('clients'),clock});
+  const oauth=new PublicOAuthPkceGrants({issuer,keyId,privateKey,registeredClients:new Map(),clock,refreshRotation:refresh,dynamicClientRegistry:clients,codeAuthority:authority('codes'),accessAuthority:authority('access')});
+  const access=createPublicMcpAccess({issuer:oauth.issuer,trustedKeys:new Map([[keyId,createPublicKey(privateKey)]]),allowedSubjects:new Set([ownerSubject]),now:clock,statusReader:(_token,claims)=>oauth.isAccessActive(claims)});
+  const consent=authority('consent'),hash=value=>createHash('sha256').update(value).digest('hex');
+  function consentDigest(grant,owner){return hash(JSON.stringify({issuer:oauth.issuer,subject:ownerSubject,owner:owner.identity,grant}));}
+  function authorization(p){
+    const state=p.get('state');if(!state||state.length>256||!/^[\x21-\x7e]+$/.test(state))throw fail();
+    return {...oauth.validateAuthorizationRequest({clientId:p.get('client_id'),redirectUri:p.get('redirect_uri'),responseType:p.get('response_type'),scope:p.get('scope'),codeChallenge:p.get('code_challenge'),codeChallengeMethod:p.get('code_challenge_method'),resource:p.get('resource')}),state};
+  }
+  return async request=>{
+    const u=new URL(request.url);if(u.origin!==oauth.issuer||request.url.length>8192)return json({error:'invalid_request'},400);
+    try{
+      if(u.pathname==='/.well-known/oauth-authorization-server'&&request.method==='GET'&&!u.search)return json({issuer:oauth.issuer,authorization_endpoint:oauth.issuer+'/authorize',token_endpoint:oauth.issuer+'/token',registration_endpoint:oauth.issuer+'/register',revocation_endpoint:oauth.issuer+'/revoke',response_types_supported:['code'],grant_types_supported:['authorization_code','refresh_token'],token_endpoint_auth_methods_supported:['none'],code_challenge_methods_supported:['S256'],scopes_supported:['mcp:invoke']});
+      if(u.pathname==='/oauth/token-status'&&request.method==='POST'&&!u.search){
+        const token=request.headers.get('authorization')?.match(/^Bearer ([^\s]+)$/)?.[1];
+        try{const claims=await access.authorize(token);return json({active:true,issuer:oauth.issuer,resource:oauth.issuer+'/mcp',...claims});}catch(e){if(e.code==='invalid_token')return json({active:false},401);throw e;}
+      }
+      if(u.pathname==='/register'&&request.method==='POST'&&!u.search){
+        const metadata=normalizePublicClientMetadata(JSON.parse(await body(request,'application/json')));
+        if(metadata.redirect_uris.some(uri=>!redirects.has(new URL(uri).origin)))throw fail();
+        return json(await oauth.registerDynamicClient(metadata),201);
+      }
+      if(u.pathname==='/authorize'){
+        const owner=await authenticateOwner(request);
+        if(typeof owner?.identity!=='string'||!owner.identity||owner.identity.length>256)return json({error:'owner_login_required'},403);
+        await oauth.refreshRegisteredClients();
+        if(request.method==='GET'){
+          // OIDC-style ui_locales is a presentation hint used by ChatGPT.
+          // Accept one bounded language-tag list on GET only; never include
+          // it in the grant, consent digest, callback, or token exchange.
+          const p=params(u.search,[...fields,'ui_locales']);
+          if(p.has('ui_locales')){const hint=p.get('ui_locales');if(hint.length>256||!/^[A-Za-z]{1,8}(?:-[A-Za-z0-9]{1,8})*(?: [A-Za-z]{1,8}(?:-[A-Za-z0-9]{1,8})*)*$/.test(hint))throw fail();p.delete('ui_locales');}
+          const grant=authorization(p);
+          const proof=randomBytes(32).toString('base64url'),now=clock();
+          await consent.transact(state=>{for(const [id,record] of Object.entries(state.records))if(record.expiresAt<=now)delete state.records[id];if(Object.keys(state.records).length>=128)throw Error('Consent capacity reached');state.records[hash(proof)]={digest:consentDigest(grant,owner),expiresAt:now+300000};});
+          const hidden=fields.map(k=>`<input type="hidden" name="${k}" value="${esc(p.get(k)??'')}">`).join('');
+          // Browser form navigation under no-referrer can send Origin:null.
+          // Keep exact-origin POST validation; send at most the origin, not
+          // the authorization query, from this document. Chromium also
+          // checks the registered callback on the form's 303 redirect.
+          const callbackOrigin=new URL(grant.redirectUri).origin;
+          if(!redirects.has(callbackOrigin))throw fail();
+          return new Response(`<!doctype html><html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width"><title>Authorize Codas</title><main><h1>Authorize Codas</h1><p>Client: ${esc(grant.clientId)}</p><p>Callback: ${esc(grant.redirectUri)}</p><p>Allow this client to use your approved Codas workspaces, including on the replacement Core.</p><form method="post" action="/authorize">${hidden}<input type="hidden" name="owner_proof" value="${proof}"><button name="decision" value="approve">Approve</button><button name="decision" value="deny">Deny</button></form></main></html>`,{headers:{...headers,'referrer-policy':'strict-origin','content-type':'text/html; charset=utf-8','content-security-policy':"default-src 'none'; form-action 'self' "+callbackOrigin+"; base-uri 'none'; frame-ancestors 'none'",'x-frame-options':'DENY'}});
+        }
+        if(request.method!=='POST'||u.search)return json({error:'invalid_request',error_description:'Consent requires a fresh authorization form submission.'},400);
+        if(request.headers.get('origin')!==oauth.issuer)return json({error:'invalid_request',error_description:'Consent form origin verification failed. Reopen authorization from the connector.'},400);
+        const p=params(await body(request,'application/x-www-form-urlencoded'),[...fields,'owner_proof','decision']),grant=authorization(p),decision=p.get('decision');
+        const proof=p.get('owner_proof');
+        if(!['approve','deny'].includes(decision)||!/^[A-Za-z0-9_-]{43}$/.test(proof??''))return json({error:'owner_approval_required',error_description:'A valid consent form and explicit decision are required.'},403);
+        const valid=await consent.transact(state=>{const id=hash(proof),record=state.records[id];if(!record||record.expiresAt<=clock()||record.digest!==consentDigest(grant,owner))return false;delete state.records[id];return true;});
+        if(!valid)return json({error:'owner_approval_required',error_description:'Consent has expired, was already submitted, or no longer matches the request. Reopen authorization.'},403);
+        const callback=new URL(grant.redirectUri);callback.searchParams.set('state',grant.state);
+        if(decision==='deny')callback.searchParams.set('error','access_denied');
+        else{
+          callback.searchParams.set('code',await oauth.issueDurableCode({ownerApproved:true,subject:ownerSubject,...grant}));
+        }
+        return new Response(null,{status:303,headers:{...headers,location:callback.href}});
+      }
+      if(u.pathname==='/token'&&request.method==='POST'&&!u.search){
+        const p=params(await body(request,'application/x-www-form-urlencoded'),['grant_type','code','client_id','redirect_uri','code_verifier','resource','refresh_token']);
+        await oauth.refreshRegisteredClients();
+        const common={clientId:p.get('client_id'),resource:p.get('resource')};
+        if(p.get('grant_type')==='authorization_code')return json(await oauth.redeemCodeWithRefresh({...common,code:p.get('code'),redirectUri:p.get('redirect_uri'),codeVerifier:p.get('code_verifier')}));
+        if(p.get('grant_type')==='refresh_token')return json(await oauth.exchangeRefreshToken({...common,refreshToken:p.get('refresh_token')}));
+        return json({error:'unsupported_grant_type'},400);
+      }
+      if(u.pathname==='/revoke'&&request.method==='POST'&&!u.search){const p=params(await body(request,'application/x-www-form-urlencoded'),['token','client_id','token_type_hint']);await refresh.revoke({refreshToken:p.get('token'),clientId:p.get('client_id')});return new Response(null,{status:200,headers});}
+      return json({error:'not_found'},404);
+    }catch(e){if(['invalid_grant','invalid_request','invalid_client_metadata'].includes(e.code)||e instanceof SyntaxError)return json({error:e.code??'invalid_request'},400);if(e.code==='client_registration_limited')return json({error:'temporarily_unavailable'},429);return json({error:'temporarily_unavailable'},503);}
+  };
+}

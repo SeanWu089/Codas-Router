@@ -1,3 +1,5 @@
+import { readMacDevspaceRoots } from './local-devspace-roots.js';
+
 function parsePort(value, fallback, name) {
   const raw = value ?? String(fallback);
   const port = Number.parseInt(raw, 10);
@@ -15,7 +17,7 @@ function splitRoots(value) {
     .filter(Boolean);
 }
 
-export function loadConfig(env = process.env) {
+export function loadConfig(env = process.env, {platform = process.platform, readRoots = env => readMacDevspaceRoots({env})} = {}) {
   return {
     listenHost: env.CODASSOL_LISTEN_HOST || "127.0.0.1",
     listenPort: parsePort(env.CODASSOL_LISTEN_PORT, 17676, "CODASSOL_LISTEN_PORT"),
@@ -25,7 +27,8 @@ export function loadConfig(env = process.env) {
     stateDir: env.CODASSOL_STATE_DIR,
     localDeviceId: env.CODASSOL_LOCAL_DEVICE_ID || "local",
     localDeviceLabel: env.CODASSOL_LOCAL_DEVICE_LABEL || "Local computer",
-    localRoots: splitRoots(env.CODASSOL_LOCAL_ROOTS),
+    localRoots: platform === 'darwin' ? readRoots(env) : splitRoots(env.CODASSOL_LOCAL_ROOTS),
+    localRootsAuthoritative: platform === 'darwin',
     peersFile: env.CODASSOL_PEERS_FILE || null,
     allowInsecurePeers: env.CODASSOL_ALLOW_INSECURE_PEERS === "1",
     peerProbeIntervalMs: Number.parseInt(env.CODASSOL_PEER_PROBE_INTERVAL_MS || "10000", 10)

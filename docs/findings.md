@@ -200,3 +200,7 @@ The canonical iCloud checkout still had dataless Git and Swift source files afte
 ## 2026-11-27 — Recover 0.3.13 source checkpoint
 
 - Restored the saved 0.3.13/build 17 patch against the clean published baseline. Reconciled the provider-neutral health regression and versioned CI packaging paths. Node regression (84 checks), native Mac suite, additional health-config checks, signed archive build and source-only installer plan passed. Rebuilding does not prove binary identity with the previous installation, and no production update was performed during this recovery.
+
+## 2026-12-10 — DCE shared-WSS acceptance checkpoint
+
+Public source snapshot of local owner-confirmed checkpoint `d0e5d4a` (native member baseline `a74f500`, WSS response-capacity fix `f8fbdc3`). Real ChatGPT workspace open/read succeeded after physical macOS-to-Windows Core handoff. Historical Node regression: 167 passed, 0 failed, 3 skipped. Private deployment observations and runtime identities are intentionally omitted. Production promotion, owner rejoin and crash/reboot recovery acceptance remain separate gates.

@@ -1,0 +1,9 @@
+name: codas_network_view
+description: Shared display-only Codas network status widgets.
+publish_to: none
+version: 0.1.0
+environment:
+  sdk: ^3.13.4
+dependencies:
+  flutter:
+    sdk: flutter
