@@ -95,6 +95,7 @@ Future<void> main() async {
     AgentDesktop(
       model: model,
       macPreview: true,
+      trayChannel: const MethodChannel('codas/mac/menu'),
       initialPage: isNew ? AgentPanelPage.config : AgentPanelPage.home,
       configuration: (_) =>
           DirectorySetupPreview(draft: draft, existing: !isNew, onSave: () {}),

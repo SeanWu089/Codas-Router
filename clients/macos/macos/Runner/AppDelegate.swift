@@ -11,7 +11,7 @@ class AppDelegate: FlutterAppDelegate {
   private var enabled = false
 
   override func applicationDidFinishLaunching(_ notification: Notification) {
-    super.applicationDidFinishLaunching(notification)
+    // FlutterAppDelegate does not implement this optional NSApplicationDelegate callback.
     NSApp.setActivationPolicy(.accessory)
     guard let window = mainFlutterWindow,
           let controller = window.contentViewController as? FlutterViewController else { return }
@@ -51,6 +51,24 @@ class AppDelegate: FlutterAppDelegate {
         result(FlutterMethodNotImplemented)
       }
     }
+    NSLog("CODAS_MENU_READY")
+    if CommandLine.arguments.contains("--codas-menu-smoke") {
+      DispatchQueue.main.async { [weak self] in
+        guard let self else { return }
+        self.togglePopover(nil)
+        if self.popover.isShown {
+          NSLog("CODAS_MENU_POPOVER_SHOWN")
+          self.popover.performClose(nil)
+          NSApp.terminate(nil)
+        }
+      }
+    }
+  }
+
+  // Finder/Spotlight activation must also provide a visible entry point.
+  override func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows flag: Bool) -> Bool {
+    if !popover.isShown { togglePopover(nil) }
+    return false
   }
 
   private func updateIcon() {

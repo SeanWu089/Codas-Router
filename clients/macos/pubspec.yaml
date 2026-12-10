@@ -1,7 +1,7 @@
 name: codas_dce_preview
 description: Isolated Mac client for the existing Codas DCE network.
 publish_to: 'none'
-version: 0.1.1+2
+version: 0.1.2+3
 environment:
   sdk: ^3.13.4
 dependencies:

@@ -2,7 +2,7 @@ name: Codas Mac DCE Standalone preview
 
 on:
   push:
-    branches: [preview/mac-dce-standalone-20261210, preview/mac-dce-ui-v2-github-20261210]
+    branches: [preview/mac-dce-standalone-20261210, preview/mac-dce-ui-v2-github-20261210, preview/mac-dce-native-debug-20261210]
   workflow_dispatch:
 
 permissions:
@@ -10,6 +10,7 @@ permissions:
 
 jobs:
   package:
+    if: github.ref_name != 'preview/mac-dce-native-debug-20261210'
     runs-on: macos-15
     timeout-minutes: 30
     steps:
@@ -32,6 +33,7 @@ jobs:
           flutter pub get
           flutter analyze lib
           flutter build macos --release
+          bash menu-smoke.sh "build/macos/Build/Products/Release/Codas DCE Preview.app"
       - name: Assemble and start the embedded backend
         working-directory: clients/macos
         run: bash build-preview.sh
@@ -67,6 +69,7 @@ jobs:
           app="build/macos/Build/Products/Debug/Codas UI Development.app"
           test -d "$app"
           test ! -d "$app/Contents/Resources/CodasRuntime"
+          bash menu-smoke.sh "$app"
           codesign --verify --deep --strict "$app"
           mkdir -p dist
           ditto -c -k --sequesterRsrc --keepParent "$app" dist/Codas-Mac-Native-UI-Debug-arm64.zip
