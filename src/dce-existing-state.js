@@ -44,13 +44,17 @@ export async function verifyExistingDceState({localAppData,folder,verifyPrivateD
   if(!s||s.protocol!==2||s.pending||s.networkId!==p.networkId||s.ownerId!==p.ownerId||
       !Number.isSafeInteger(s.epoch)||s.epoch<floor.epoch||!Number.isSafeInteger(s.latest?.revision)||
       s.latest.revision<floor.revision||(s.latest.revision===floor.revision&&s.latest.digest!==floor.digest)||
-      !s.acknowledged?.includes(p.nodeId))refuse();
+      !Array.isArray(s.acknowledged))refuse();
   const packet=await c.request('fetch-revision');
   if(!verifyDceJournalApproval({packet,ownerPublicKey:p.ownerPublicKey,networkId:p.networkId,ownerId:p.ownerId})||
       packet.manifest.revision!==s.latest.revision||packet.manifest.digest!==s.latest.digest||
       !packet.manifest.eligible.includes(p.nodeId)||packet.manifest.revoked.includes(p.nodeId))refuse();
   openDceRecoveryEnvelope({envelope:packet.envelope,manifest:packet.manifest,nodeId:p.nodeId,localPrivateKey:e.privateKey});
-  return {pin,directory,verify,profile:p};
+  // Selection verifies identity and the owner-signed current revision only.
+  // An existing eligible member may be behind: the supervisor must durably
+  // accept and ACK before transport admission or execution. Never claim
+  // acknowledgement here or mutate the witness from the selector.
+  return {pin,directory,verify,profile:p,acknowledged:s.acknowledged.includes(p.nodeId)};
 }
 export const selectionFolder='CodasWindowsDceSelection';
 export async function existingDceSelection({localAppData,verifyPrivateDirectory,folder,fetchFn=fetch}={}){

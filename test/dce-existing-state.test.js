@@ -57,3 +57,12 @@ test('a locally changed identity or owner pin is refused after selection',async 
   await f.put('dce-client.private.json',{...f.profile,ownerPublicKey:newDceOwnerSigningKeys().publicKey});
   await assert.rejects(existingDceSelection(f.options),/DCE_PROFILE_UNVERIFIED/);
 });
+test('existing signed eligible member can select before its durable ACK without mutating authority',async t=>{
+  const f=await fixture(t);
+  f.changeStatus({acknowledged:[]});
+  const selected=await existingDceSelection({...f.options,folder:f.folder});
+  assert.equal(selected.acknowledged,false);
+  assert.equal((await existingDceSelection(f.options)).acknowledged,false);
+  f.changeStatus({acknowledged:[f.profile.nodeId]});
+  assert.equal((await existingDceSelection(f.options)).acknowledged,true);
+});

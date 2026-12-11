@@ -10,17 +10,17 @@ function fixture(){
   const net=newNetworkIdentity(),id=net.coreNodeId,other=newNodeId();
   const identity={networkId:net.networkId,ownerId:net.ownerId,nodeId:id};
   const ledger={version:2,networkId:net.networkId,ownerId:net.ownerId,revision:1,nodes:[id,other].map((nodeId,i)=>({nodeId,label:'Fixture '+i,platform:i?'win32':'darwin',credentialHash:randomBytes(32).toString('base64url'),coreAllowed:true,revoked:false}))};
-  let state=createDceElectionState({ledger,domain:'https://fixture.example.test'}),now=1000000,claim,afterLoad,observations=0;
+  let state=createDceElectionState({ledger,domain:'https://fixture.example.test'}),now=1000000,claim,afterLoad,observations=0,ready=true,consent=true;
   const calls=[],hash=v=>createHash('sha256').update(v).digest('hex');
   function request(actor,action,payload={},extra={}){
     const token=randomBytes(32).toString('hex');
     const r=applyDceElectionAction({state,actor,action,payload,now,newToken:token,newTokenHash:hash(token),presentedTokenHash:payload.claim?hash(payload.claim.fencingToken):undefined,...extra});
     state=r.state;if(actor===id&&['acquire','renew'].includes(action)&&r.result)claim=r.result;return r.result;
   }
-  const supervisor=createDceNodeSupervisor({identity,clock:()=>now,localConsent:()=>true,runtimeReady:()=>true,
+  const supervisor=createDceNodeSupervisor({identity,clock:()=>now,localConsent:()=>consent,runtimeReady:()=>ready,
     client:{nodeId:id,async request(action,payload){calls.push(action);return request(id,action,payload);}},
     floor:{async observe(){observations++;}},replica:{async load(){afterLoad?.();return ledger;},async accept(){throw Error('unexpected replica update');}}});
-  return {supervisor,calls,get observations(){return observations;},advance(ms){now+=ms;},race(fn){afterLoad=fn;},beginRevision(){const manifest=dceLedgerManifest(ledger);assert.equal(request(id,'begin-revision',{networkId:identity.networkId,ownerId:identity.ownerId,revision:1,digest:manifest.digest,claim},{approvedManifest:dceLedgerManifest({...ledger,revision:2})}),true);},replaceCore(){now+=31000;const m=dceLedgerManifest(ledger);const coords={networkId:identity.networkId,ownerId:identity.ownerId,revision:m.revision,digest:m.digest};assert.equal(request(other,'ack',{...coords,durable:true}),true);assert.equal(request(other,'acquire',{...coords,observedEpoch:state.authority.epoch}).ownerId,other);}};
+  return {supervisor,calls,get observations(){return observations;},setReady(v){ready=v;},setConsent(v){consent=v;},advance(ms){now+=ms;},race(fn){afterLoad=fn;},beginRevision(){const manifest=dceLedgerManifest(ledger);assert.equal(request(id,'begin-revision',{networkId:identity.networkId,ownerId:identity.ownerId,revision:1,digest:manifest.digest,claim},{approvedManifest:dceLedgerManifest({...ledger,revision:2})}),true);},replaceCore(){now+=31000;const m=dceLedgerManifest(ledger);const coords={networkId:identity.networkId,ownerId:identity.ownerId,revision:m.revision,digest:m.digest};assert.equal(request(other,'ack',{...coords,durable:true}),true);assert.equal(request(other,'acquire',{...coords,observedEpoch:state.authority.epoch}).ownerId,other);}};
 }
 
 test('steady Core removes one status round trip and observation while keeping fresh request admission and renewal',async()=>{
@@ -41,4 +41,16 @@ test('a membership barrier appearing after the first status still refuses the st
 test('a replacement Core appearing during replica load cannot authorize the previous Core',async()=>{
   const f=fixture();assert.equal((await f.supervisor.step()).role,'core');f.calls.length=0;
   f.race(()=>f.replaceCore());assert.equal((await f.supervisor.step()).mayServe,false);assert.equal(await f.supervisor.authorizeRequest(),false);
+});
+
+test('consenting member can ACK before transport readiness but cannot acquire or execute',async()=>{
+  const f=fixture();f.setReady(false);f.setConsent(false);
+  assert.equal((await f.supervisor.step()).mayServe,false);
+  assert.ok(!f.calls.includes('ack'));assert.ok(!f.calls.includes('acquire'));
+  f.calls.length=0;f.setConsent(true);
+  const state=await f.supervisor.step();
+  assert.equal(state.reason,'local-not-ready');assert.equal(state.mayContend,false);assert.equal(state.mayServe,false);
+  assert.ok(f.calls.includes('ack'));assert.ok(!f.calls.includes('acquire'));
+  assert.equal(await f.supervisor.authorizeRequest(),false);
+  f.setReady(true);assert.equal((await f.supervisor.step()).role,'core');
 });

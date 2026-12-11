@@ -25,7 +25,7 @@ export function createDceNodeSupervisor({identity,client,replica,floor,localCons
     try{
       let s=await readStatus();if(claim&&!matches(s,claim))claim=null;
       let data=await sync(s);
-      if(!data.eligible||!ready())return {role:'follower',reason:'not-core-eligible',mayContend:false,mayServe:false};
+      if(!data.eligible||localConsent()!==true)return {role:'follower',reason:'not-core-eligible',mayContend:false,mayServe:false};
       // sync() has independently verified the exact local replica. An
       // already recorded ACK needs no additional network mutation. The
       // subsequent status read still checks current authority/revision.
@@ -38,6 +38,10 @@ export function createDceNodeSupervisor({identity,client,replica,floor,localCons
       // (and disk/ACL floor read) only on that path. Contention, pending
       // revisions, and fresh ACKs retain the existing status refresh.
       if(!alreadyAcknowledged||s.pending||!matches(s,claim))s=await readStatus();
+      // ACK attests the verified durable replica, not execution readiness.
+      // WSS admission may require ACK, so waiting for WSS first deadlocks
+      // startup. Keep every acquisition and request admission readiness gate.
+      if(!ready())return {role:'follower',reason:'local-not-ready',mayContend:false,mayServe:false};
       if(s.pending){
         if(s.pending.revision!==data.coords.revision||s.pending.digest!==data.coords.digest)return blocked('revision-changed');
         if(!ready())return blocked('local-not-ready');
