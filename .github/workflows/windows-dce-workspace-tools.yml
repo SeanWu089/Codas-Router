@@ -289,6 +289,13 @@ jobs:
           foreach ($name in @('node.exe','desktop-runtime-bridge.mjs','dce-workspace-grant-import.mjs','network-router/src/dce-workspace-tool-policy.js','devspace/node_modules/@waishnav/devspace/dist/cli.js')) {
             if (!(Test-Path (Join-Path $bundle $name))) { throw "Missing $name" }
           }
+      - uses: actions/upload-artifact@v7.0.2
+        with:
+          name: Codas-Windows-DCE-Workspace-Lite-Setup
+          path: |
+            clients/windows/dist/Codas-Windows-DCE-0.2.0-standalone.2-x64-Setup.exe
+            clients/windows/dist/Codas-Windows-DCE-0.2.0-standalone.2-x64-Setup.exe.sha256
+          if-no-files-found: error
       - name: Build independent debug renderer; preserve the Release runtime
         shell: pwsh
         working-directory: clients/windows
@@ -303,20 +310,16 @@ jobs:
           if (Compare-Object $before @(Snapshot $runtime) -Property File,Hash) { throw 'Renderer build mutated Release runtime' }
           $render = @(Get-ChildItem -Path 'dist/renderer-debug-*' -Directory)
           if ($render.Count -ne 1 -or (Test-Path (Join-Path $render[0].FullName 'runtime'))) { throw 'Expected exactly one renderer-only artifact' }
-          git archive --format=zip -o "$env:RUNNER_TEMP/codas-workspace-source.zip" HEAD clients/windows clients/shared/network_view
-          if ($LASTEXITCODE -ne 0) { throw 'Source archive failed' }
-      - uses: actions/upload-artifact@v7.0.2
-        with:
-          name: Codas-Windows-DCE-Workspace-Lite-Setup
-          path: |
-            clients/windows/dist/Codas-Windows-DCE-0.2.0-standalone.2-x64-Setup.exe
-            clients/windows/dist/Codas-Windows-DCE-0.2.0-standalone.2-x64-Setup.exe.sha256
-          if-no-files-found: error
       - uses: actions/upload-artifact@v7.0.2
         with:
           name: Codas-Windows-DCE-Debug-Renderer
           path: clients/windows/dist/renderer-debug-*/
           if-no-files-found: error
+      - name: Archive matching renderer source from repository root
+        shell: pwsh
+        run: |
+          git -C "$env:GITHUB_WORKSPACE" archive --format=zip -o "$env:RUNNER_TEMP/codas-workspace-source.zip" HEAD clients/windows clients/shared/network_view
+          if ($LASTEXITCODE -ne 0) { throw 'Source archive failed' }
       - uses: actions/upload-artifact@v7.0.2
         with:
           name: Codas-Windows-DCE-Matching-Renderer-Source
