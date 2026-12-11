@@ -142,6 +142,82 @@ void main() {
     m.dispose();
   });
 
+  testWidgets('same-epoch lease verification does not flash the Core title', (
+    tester,
+  ) async {
+    final m = TestModel()
+      ..running = true
+      ..phase = 'reconnecting';
+    await tester.pumpWidget(AgentDesktop(model: m));
+    Map<String, Object?> report(String role, {bool connected = true}) => {
+      'type': 'coreCandidate',
+      'value': {
+        'mode': 'dce',
+        'transport': 'WSS',
+        'transportConnected': connected,
+        'candidateRunning': true,
+        'coreRole': role,
+        'coreRunning': role == 'core',
+        'executionEnabled': role == 'core',
+        if (role == 'core') 'coreEpoch': 69,
+      },
+    };
+    Map<String, Object?> view({
+      int epoch = 69,
+      String? core = 'win',
+      bool pending = false,
+    }) => {
+      'type': 'networkView',
+      'source': 'dce',
+      'value': {
+        'version': 1,
+        'epoch': epoch,
+        'localId': 'win',
+        'coreId': core,
+        'pending': pending,
+        'devices': [
+          {
+            'id': 'win',
+            'name': 'WPC',
+            'platform': 'win32',
+            'formFactor': 'desktop',
+            'presence': 'online',
+            'eligible': true,
+          },
+          {
+            'id': 'mac',
+            'name': 'Mac',
+            'platform': 'darwin',
+            'formFactor': 'laptop',
+            'presence': 'online',
+            'eligible': true,
+          },
+        ],
+      },
+    };
+    m.receive(report('core'));
+    m.receive(view());
+    for (var i = 0; i < 5; i++) {
+      m.receive(report('recovering'));
+      await tester.pump(const Duration(seconds: 1));
+      expect(m.electedRole, 'recovering');
+      expect(m.displayedRole, 'core');
+      expect(find.text('正在同步'), findsNothing);
+      m.receive(report('core'));
+      await tester.pump(const Duration(seconds: 1));
+    }
+    // Real loss of authority is not masked by presentation smoothing.
+    m.receive(report('recovering'));
+    m.receive(view(epoch: 70, core: 'mac'));
+    expect(m.displayedRole, 'recovering');
+    m.receive(report('candidate'));
+    expect(m.displayedRole, 'non-core');
+    m.receive(report('recovering', connected: false));
+    expect(m.displayedRole, 'recovering');
+    await tester.pumpWidget(const SizedBox());
+    m.dispose();
+  });
+
   testWidgets('fresh launch is off and does not auto-connect', (tester) async {
     final m = TestModel();
     await tester.pumpWidget(AgentDesktop(model: m));

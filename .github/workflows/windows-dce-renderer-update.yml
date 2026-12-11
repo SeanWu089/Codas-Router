@@ -1,0 +1,44 @@
+name: Windows DCE renderer-only stability update
+on:
+  push:
+    branches: [review/windows-dce-ui-stability-20261211]
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  renderer:
+    runs-on: windows-2025
+    timeout-minutes: 20
+    defaults:
+      run:
+        working-directory: clients/windows
+    steps:
+      - uses: actions/checkout@v7.0.1
+      - uses: subosito/flutter-action@v2
+        with:
+          flutter-version: '3.47.5'
+          channel: stable
+          cache: false
+      - name: Verify and compile actual DCE renderer
+        shell: pwsh
+        run: |
+          flutter pub get
+          if ($LASTEXITCODE -ne 0) { throw 'pub get failed' }
+          flutter analyze --no-pub
+          if ($LASTEXITCODE -ne 0) { throw 'analyze failed' }
+          flutter test --no-pub
+          if ($LASTEXITCODE -ne 0) { throw 'tests failed' }
+          flutter build windows --release --no-pub --target lib/agent_desktop.dart --build-name 0.2.0 --build-number 12 --dart-define=CODAS_DCE_STANDALONE=true
+          if ($LASTEXITCODE -ne 0) { throw 'renderer build failed' }
+          $output = (Resolve-Path 'build/windows/x64/runner/Release').Path
+          if (!(Test-Path "$output/CodasWindowsAgent.exe") -or !(Test-Path "$output/data/app.so") -or (Test-Path "$output/runtime")) { throw 'Not a renderer-only release' }
+          $rows = @(Get-ChildItem -LiteralPath $output -File -Recurse | ForEach-Object {
+            [ordered]@{file=$_.FullName.Substring($output.Length+1).Replace('\','/'); sha256=(Get-FileHash $_.FullName -Algorithm SHA256).Hash.ToLowerInvariant()}
+          })
+          [ordered]@{version=1;kind='dce-renderer-only';source=$env:GITHUB_SHA;files=$rows} | ConvertTo-Json -Depth 5 | Set-Content -Encoding utf8 "$output/renderer-manifest.json"
+      - uses: actions/upload-artifact@v7.0.2
+        with:
+          name: Codas-Windows-DCE-Renderer-Stability
+          path: clients/windows/build/windows/x64/runner/Release/
+          if-no-files-found: error
+          retention-days: 3
