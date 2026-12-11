@@ -1,0 +1,324 @@
+name: Windows DCE Workspace Lite candidate
+on:
+  push:
+    branches: [review/windows-dce-workspace-tools-20261211]
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  native-acl-gate:
+    runs-on: windows-2025
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v7.0.1
+      - uses: actions/setup-node@v7.1.0
+        with:
+          node-version: '22.23.3'
+          package-manager-cache: false
+      - name: Native ACL and election tests (before dependency builds)
+        shell: pwsh
+        run: |
+          npm ci --ignore-scripts --omit=optional
+          if ($LASTEXITCODE -ne 0) { throw 'Router dependency installation failed' }
+          node --test clients/windows/runtime/test/runtime-session.test.mjs clients/windows/runtime/test/runtime-bridge-native.test.mjs clients/windows/runtime/test/network-state-acl.test.mjs clients/windows/runtime/test/network-native-integration.test.mjs test/dce-production-issuer.test.js test/dce-production-profile.test.js test/dce-desktop-candidate.test.js test/dce-workspace-tool-policy.test.js test/dce-workspace-router.test.js test/dce-existing-state.test.js test/dce-mobile-core-compat.test.js
+          if ($LASTEXITCODE -ne 0) { throw 'Native candidate preflight failed' }
+  backend-vendor:
+    needs: native-acl-gate
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      # Only the pinned upstream dependencies are shipped, not the legacy router.
+      - uses: actions/checkout@v7.0.1
+        with:
+          repository: SeanWu089/Codas-Router
+          ref: a9c8e888b3c82491e892b7d428f05660ae4717e4
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/checkout@v7.0.1
+        with:
+          path: lite-build
+          persist-credentials: false
+      - uses: actions/setup-node@v7.1.0
+        with:
+          node-version: '22.23.3'
+          package-manager-cache: false
+      - name: Assemble exact pinned offline upstream dependencies
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = a9c8e888b3c82491e892b7d428f05660ae4717e4
+          node scripts/windows/stable/restore-frozen-source.mjs
+          node scripts/windows/stable/build-package.mjs --prepare-dependencies --official-only --cache "$RUNNER_TEMP/codas-archives"
+          node scripts/windows/stable/build-package.mjs --candidate --unpacked --offline --version windows-0.2.0-rc.5-c1497ca --cache "$RUNNER_TEMP/codas-archives" --output "$RUNNER_TEMP/old-assembly"
+          test -f "$RUNNER_TEMP/old-assembly/payload/devspace/node_modules/@waishnav/devspace/dist/cli.js"
+          mkdir "$RUNNER_TEMP/backend-vendor"
+          python3 lite-build/scripts/windows/agent-ci/prune.py "$RUNNER_TEMP/old-assembly/payload/devspace" "$RUNNER_TEMP/lite/devspace"
+          tar -C "$RUNNER_TEMP/lite" -czf "$RUNNER_TEMP/backend-vendor/backend.tar.gz" devspace
+          ls -lh "$RUNNER_TEMP/backend-vendor/backend.tar.gz"
+          cd "$RUNNER_TEMP/backend-vendor"
+          sha256sum backend.tar.gz > backend.sha256
+      - uses: actions/upload-artifact@v7.0.2
+        with:
+          name: codas-workspace-lite-win-x64
+          path: ${{ runner.temp }}/backend-vendor/
+          compression-level: 0
+          retention-days: 3
+          if-no-files-found: error
+  backend-preflight:
+    name: REQUIRED — Windows runtime and file-operation preflight
+    needs: backend-vendor
+    runs-on: windows-2025
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v7.0.1
+      - uses: actions/checkout@v7.0.1
+        with:
+          repository: SeanWu089/Codas-Router
+          ref: 29002b7f2cb2dcdc4cb9b5c4fbc7a1664b275930
+          path: router-contract-source
+          persist-credentials: false
+      - name: Verify pinned Router checkout
+        shell: pwsh
+        run: |
+          if ((git -C router-contract-source rev-parse HEAD) -ne '29002b7f2cb2dcdc4cb9b5c4fbc7a1664b275930') { throw 'Router source mismatch' }
+          "CODAS_ROUTER_TEST_SOURCE=$((Resolve-Path router-contract-source).Path)" | Out-File $env:GITHUB_ENV -Encoding utf8 -Append
+      - name: Verify public source snapshot
+        shell: pwsh
+        run: |
+          python scripts/windows/agent-ci/audit-public-source.py clients/windows
+          if ($LASTEXITCODE -ne 0) { throw 'Public source privacy check failed' }
+      - name: Prepare verified official Node distribution
+        shell: pwsh
+        run: |
+          $version = 'v22.23.3'
+          $name = "node-$version-win-x64.zip"
+          $base = "https://nodejs.org/dist/$version"
+          $target = Join-Path $env:RUNNER_TEMP 'codas-node'
+          New-Item -ItemType Directory $target | Out-Null
+          $zip = Join-Path $target $name
+          Invoke-WebRequest "$base/$name" -OutFile $zip
+          $checksums = (Invoke-WebRequest "$base/SHASUMS256.txt").Content
+          $line = @($checksums -split "`n" | Where-Object { $_.Trim().EndsWith("  $name") })
+          if ($line.Count -ne 1) { throw 'Official checksum missing' }
+          $expected = ($line[0].Trim() -split '\s+')[0]
+          if ($expected -ne '2b0ff57b049cda1bbcea2240eec20467018713c1efe1f7360c2681859b90ed71' -or (Get-FileHash $zip -Algorithm SHA256).Hash -ne $expected) { throw 'Node SHA256 mismatch' }
+          Expand-Archive -LiteralPath $zip -DestinationPath $target
+          $homeDir = Join-Path $target "node-$version-win-x64"
+          if ((& (Join-Path $homeDir 'node.exe') --version) -ne $version) { throw 'Node version mismatch' }
+          "CODAS_NODE_HOME=$homeDir" | Out-File $env:GITHUB_ENV -Encoding utf8 -Append
+      - uses: actions/download-artifact@v8.0.2
+        with:
+          name: codas-workspace-lite-win-x64
+          path: ${{ runner.temp }}/backend-download
+      - name: Verify vendor transfer and extract only the bundled backend
+        shell: pwsh
+        run: |
+          $download = Join-Path $env:RUNNER_TEMP 'backend-download'
+          $expected = ((Get-Content (Join-Path $download 'backend.sha256') -Raw).Trim() -split '\s+')[0]
+          $archive = Join-Path $download 'backend.tar.gz'
+          if ((Get-FileHash $archive -Algorithm SHA256).Hash -ne $expected) { throw 'Vendor transfer checksum mismatch' }
+          $vendor = Join-Path $env:RUNNER_TEMP 'codas-vendor'
+          New-Item -ItemType Directory $vendor | Out-Null
+          & tar.exe -xzf $archive -C $vendor
+          if ($LASTEXITCODE -ne 0) { throw 'Vendor extraction failed' }
+          "CODAS_BACKEND_VENDOR=$vendor" | Out-File $env:GITHUB_ENV -Encoding utf8 -Append
+      - name: Run real bundled runtime from two arbitrary paths
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $source = Join-Path $PWD 'clients/windows\runtime'
+          $base = Join-Path $env:RUNNER_TEMP ('cw-' + [guid]::NewGuid().ToString('N').Substring(0,8))
+          New-Item -ItemType Directory $base | Out-Null
+          $runtime = Join-Path $base 'portable runtime'
+          New-Item -ItemType Directory $runtime | Out-Null
+          foreach ($name in @('managed-backend.mjs','backend-preload.mjs','session-generations.mjs','installed-smoke.mjs','desktop-policy.mjs','core','test')) {
+            Copy-Item -LiteralPath (Join-Path $source $name) -Destination $runtime -Recurse
+          }
+          Copy-Item -LiteralPath 'scripts/windows/agent-ci/remote-contract.mjs' -Destination $runtime
+          Copy-Item -LiteralPath 'scripts/windows/agent-ci/router-contract.mjs' -Destination $runtime
+          Copy-Item -LiteralPath 'scripts/windows/agent-ci/command-poll.mjs' -Destination $runtime
+          Copy-Item -LiteralPath 'scripts/windows/agent-ci/command-poll.test.mjs' -Destination $runtime
+          Copy-Item -LiteralPath (Join-Path $env:CODAS_NODE_HOME 'node.exe') -Destination $runtime
+          Move-Item -LiteralPath (Join-Path $env:CODAS_BACKEND_VENDOR 'devspace') -Destination (Join-Path $runtime 'devspace')
+          $originalPath = $env:Path
+          $originalTemp = $env:TEMP
+          $originalTmp = $env:TMP
+          try {
+            $env:Path = "$env:SystemRoot\System32;$env:SystemRoot"
+            Remove-Item Env:NODE_OPTIONS,Env:NODE_PATH,Env:DEVSPACE_CONFIG_DIR,Env:DEVSPACE_OAUTH_OWNER_TOKEN,Env:CODASSOL_DEVSPACE_AUTH_FILE -ErrorAction SilentlyContinue
+            $env:CODAS_BACKEND_CI_DIAGNOSTICS = '1'
+            foreach ($label in @('first','relocated')) {
+              if ($label -eq 'relocated') {
+                $newRuntime = Join-Path $base '中文 路径'
+                Move-Item -LiteralPath $runtime -Destination $newRuntime
+                $runtime = $newRuntime
+              }
+              $temp = Join-Path $base ('测试 temp ' + $label)
+              New-Item -ItemType Directory $temp | Out-Null
+              $env:TEMP = $temp
+              $env:TMP = $temp
+              Write-Host "Runtime path case: $label"
+              & (Join-Path $runtime 'node.exe') --test (Join-Path $runtime 'command-poll.test.mjs')
+              if ($LASTEXITCODE -ne 0) { throw "Process output collector regression failed: $label" }
+              & (Join-Path $runtime 'node.exe') --test (Join-Path $runtime 'test/policy.test.mjs')
+              if ($LASTEXITCODE -ne 0) { throw "Session authorization policy failed: $label" }
+              & (Join-Path $runtime 'node.exe') --test (Join-Path $runtime 'test/session.test.mjs')
+              if ($LASTEXITCODE -ne 0) { throw "Core display/session compatibility failed: $label" }
+              & (Join-Path $runtime 'node.exe') --check (Join-Path $runtime 'installed-smoke.mjs')
+              if ($LASTEXITCODE -ne 0) { throw "Smoke syntax invalid: $label" }
+              & (Join-Path $runtime 'node.exe') (Join-Path $runtime 'installed-smoke.mjs')
+              if ($LASTEXITCODE -ne 0) { throw "Windows runtime preflight failed: $label. Installation build blocked." }
+              & (Join-Path $runtime 'node.exe') --check (Join-Path $runtime 'remote-contract.mjs')
+              if ($LASTEXITCODE -ne 0) { throw "Remote contract syntax invalid: $label" }
+              & (Join-Path $runtime 'node.exe') (Join-Path $runtime 'remote-contract.mjs')
+              if ($LASTEXITCODE -ne 0) { throw "Agent SSE/MCP contract failed: $label. Installation build blocked." }
+              & (Join-Path $runtime 'node.exe') --check (Join-Path $runtime 'router-contract.mjs')
+              if ($LASTEXITCODE -ne 0) { throw "Router contract syntax invalid: $label" }
+              & (Join-Path $runtime 'node.exe') (Join-Path $runtime 'router-contract.mjs')
+              if ($LASTEXITCODE -ne 0) { throw "Router/Agent/Lite contract failed: $label. Installation build blocked." }
+            }
+          } finally {
+            $env:Path = $originalPath
+            $env:TEMP = $originalTemp
+            $env:TMP = $originalTmp
+          }
+          Write-Host 'Runtime, fixture transport and pinned Router integration passed. Public Cloudflare and real operator acceptance remain separate.'
+  windows-agent:
+    name: Build complete DCE installer and independent renderer
+    needs: [backend-vendor, backend-preflight]
+    runs-on: windows-2025
+    timeout-minutes: 65
+    steps:
+      - uses: actions/checkout@v7.0.1
+      - name: Verify public source snapshot
+        shell: pwsh
+        run: |
+          python scripts/windows/agent-ci/audit-public-source.py clients/windows
+          if ($LASTEXITCODE -ne 0) { throw 'Public source privacy check failed' }
+      - name: Install pinned official Flutter SDK
+        shell: pwsh
+        run: |
+          $base = 'https://storage.googleapis.com/flutter_infra_release/releases'
+          $catalog = Invoke-RestMethod "$base/releases_windows.json"
+          if ($catalog.base_url -ne $base) { throw 'Unexpected SDK origin' }
+          $rows = @($catalog.releases | Where-Object { $_.version -eq '3.47.5' -and $_.channel -eq 'stable' -and $_.archive -eq 'stable/windows/flutter_windows_3.47.5-stable.zip' })
+          if ($rows.Count -ne 1 -or $rows[0].sha256 -notmatch '^[0-9a-f]{64}$') { throw 'Pinned SDK unavailable' }
+          $sdkDir = Join-Path $env:RUNNER_TEMP 'codas-flutter-sdk'
+          New-Item -ItemType Directory -Path $sdkDir | Out-Null
+          $zip = Join-Path $env:RUNNER_TEMP 'codas-flutter-3.47.5.zip'
+          Invoke-WebRequest -Uri "$base/$($rows[0].archive)" -OutFile $zip
+          if ((Get-FileHash -LiteralPath $zip -Algorithm SHA256).Hash.ToLowerInvariant() -ne $rows[0].sha256) { throw 'SDK checksum mismatch' }
+          & tar.exe -xf $zip -C $sdkDir
+          if ($LASTEXITCODE -ne 0) { throw 'SDK extraction failed' }
+          $bin = Join-Path $sdkDir 'flutter/bin'
+          $flutter = Join-Path $bin 'flutter.bat'
+          if (!(Test-Path -LiteralPath $flutter -PathType Leaf)) { throw 'SDK missing' }
+          & $flutter --version
+          if ($LASTEXITCODE -ne 0) { throw 'SDK initialization failed' }
+          $raw = (& $flutter --version --machine) -join "`n"
+          if ($LASTEXITCODE -ne 0) { throw 'SDK version read failed' }
+          $first = $raw.IndexOf('{'); $last = $raw.LastIndexOf('}')
+          if ($first -lt 0 -or $last -le $first) { throw 'SDK version JSON absent' }
+          $version = $raw.Substring($first,$last-$first+1) | ConvertFrom-Json
+          if ($version.frameworkVersion -ne '3.47.5') { throw 'SDK version mismatch' }
+          $bin | Out-File -FilePath $env:GITHUB_PATH -Encoding utf8 -Append
+      - name: Prepare verified official Node distribution
+        shell: pwsh
+        run: |
+          $version = 'v22.23.3'
+          $name = "node-$version-win-x64.zip"
+          $base = "https://nodejs.org/dist/$version"
+          $target = Join-Path $env:RUNNER_TEMP 'codas-node'
+          New-Item -ItemType Directory $target | Out-Null
+          $zip = Join-Path $target $name
+          Invoke-WebRequest "$base/$name" -OutFile $zip
+          $checksums = (Invoke-WebRequest "$base/SHASUMS256.txt").Content
+          $line = @($checksums -split "`n" | Where-Object { $_.Trim().EndsWith("  $name") })
+          if ($line.Count -ne 1) { throw 'Official checksum missing' }
+          $expected = ($line[0].Trim() -split '\s+')[0]
+          if ($expected -ne '2b0ff57b049cda1bbcea2240eec20467018713c1efe1f7360c2681859b90ed71' -or (Get-FileHash $zip -Algorithm SHA256).Hash -ne $expected) { throw 'Node SHA256 mismatch' }
+          Expand-Archive -LiteralPath $zip -DestinationPath $target
+          $homeDir = Join-Path $target "node-$version-win-x64"
+          if ((& (Join-Path $homeDir 'node.exe') --version) -ne $version) { throw 'Node version mismatch' }
+          "CODAS_NODE_HOME=$homeDir" | Out-File $env:GITHUB_ENV -Encoding utf8 -Append
+      - uses: actions/download-artifact@v8.0.2
+        with:
+          name: codas-workspace-lite-win-x64
+          path: ${{ runner.temp }}/backend-download
+      - name: Verify vendor transfer and extract only the bundled backend
+        shell: pwsh
+        run: |
+          $download = Join-Path $env:RUNNER_TEMP 'backend-download'
+          $expected = ((Get-Content (Join-Path $download 'backend.sha256') -Raw).Trim() -split '\s+')[0]
+          $archive = Join-Path $download 'backend.tar.gz'
+          if ((Get-FileHash $archive -Algorithm SHA256).Hash -ne $expected) { throw 'Vendor transfer checksum mismatch' }
+          $vendor = Join-Path $env:RUNNER_TEMP 'codas-vendor'
+          New-Item -ItemType Directory $vendor | Out-Null
+          & tar.exe -xzf $archive -C $vendor
+          if ($LASTEXITCODE -ne 0) { throw 'Vendor extraction failed' }
+          "CODAS_BACKEND_VENDOR=$vendor" | Out-File $env:GITHUB_ENV -Encoding utf8 -Append
+      - name: Fast native ACL and election preflight before compilation
+        shell: pwsh
+        run: |
+          & (Join-Path $env:CODAS_NODE_HOME 'npm.cmd') ci --ignore-scripts --omit=optional
+          if ($LASTEXITCODE -ne 0) { throw 'Router dependency installation failed' }
+          & (Join-Path $env:CODAS_NODE_HOME 'node.exe') --test clients/windows/runtime/test/runtime-session.test.mjs clients/windows/runtime/test/runtime-bridge-native.test.mjs clients/windows/runtime/test/network-state-acl.test.mjs clients/windows/runtime/test/network-native-integration.test.mjs test/dce-production-issuer.test.js test/dce-production-profile.test.js test/dce-desktop-candidate.test.js test/dce-workspace-tool-policy.test.js test/dce-workspace-router.test.js test/dce-existing-state.test.js test/dce-mobile-core-compat.test.js
+          if ($LASTEXITCODE -ne 0) { throw 'Native candidate preflight failed' }
+      - name: Install verified Inno Setup
+        shell: pwsh
+        run: |
+          $innoHome = Join-Path $env:RUNNER_TEMP 'inno7'
+          $installer = Join-Path $env:RUNNER_TEMP 'innosetup-7.1.1-x64.exe'
+          Invoke-WebRequest 'https://github.com/jrsoftware/issrc/releases/download/is-7_1_1/innosetup-7.1.1-x64.exe' -OutFile $installer
+          if ((Get-FileHash $installer -Algorithm SHA256).Hash -ne '8a5a6711c3766a6e5fb74f280ba0e3551e719ce94538d901fdbd1f8f9920b3f0') { throw 'Inno Setup SHA256 mismatch' }
+          if ((Get-AuthenticodeSignature $installer).Status -ne 'Valid') { throw 'Inno Setup signature invalid' }
+          $p = Start-Process $installer -ArgumentList @('/VERYSILENT','/SUPPRESSMSGBOXES','/NORESTART','/SP-',('/DIR="'+$innoHome+'"')) -Wait -PassThru
+          if ($p.ExitCode -ne 0) { throw 'Inno Setup installation failed' }
+          $inno = Join-Path $innoHome 'ISCC.exe'
+          if (-not (Test-Path -LiteralPath $inno)) { throw 'Inno Setup compiler missing' }
+          "CODAS_ISCC=$inno" | Out-File $env:GITHUB_ENV -Encoding utf8 -Append
+      - name: Build complete installer and verify real DCE Lite tools
+        shell: pwsh
+        working-directory: clients/windows
+        run: |
+          & .\windows\packaging\build-agent.ps1 -DceStandalone -DceWorkspaceTools
+          if ($LASTEXITCODE -ne 0) { throw 'Full candidate build failed' }
+          $bundle = 'build/windows/x64/runner/Release/runtime'
+          $manifest = Get-Content -Raw "$bundle/release-manifest.json" | ConvertFrom-Json
+          if (!$manifest.dceStandalone -or !$manifest.workspaceToolsSupported -or !$manifest.devspaceBundled) { throw 'Incomplete runtime manifest' }
+          foreach ($name in @('node.exe','desktop-runtime-bridge.mjs','dce-workspace-grant-import.mjs','network-router/src/dce-workspace-tool-policy.js','devspace/node_modules/@waishnav/devspace/dist/cli.js')) {
+            if (!(Test-Path (Join-Path $bundle $name))) { throw "Missing $name" }
+          }
+      - name: Build independent debug renderer; preserve the Release runtime
+        shell: pwsh
+        working-directory: clients/windows
+        run: |
+          $runtime = (Resolve-Path 'build/windows/x64/runner/Release/runtime').Path
+          function Snapshot([string]$root) {
+            Get-ChildItem -LiteralPath $root -File -Recurse | ForEach-Object { [PSCustomObject]@{File=$_.FullName.Substring($root.Length+1);Hash=(Get-FileHash $_.FullName -Algorithm SHA256).Hash} } | Sort-Object File
+          }
+          $before = @(Snapshot $runtime)
+          & .\windows\packaging\build-agent.ps1 -DceStandalone -DceWorkspaceTools -HotRestartBundle -RendererOnly
+          if ($LASTEXITCODE -ne 0) { throw 'Independent renderer build failed' }
+          if (Compare-Object $before @(Snapshot $runtime) -Property File,Hash) { throw 'Renderer build mutated Release runtime' }
+          $render = @(Get-ChildItem -Path 'dist/renderer-debug-*' -Directory)
+          if ($render.Count -ne 1 -or (Test-Path (Join-Path $render[0].FullName 'runtime'))) { throw 'Expected exactly one renderer-only artifact' }
+          git archive --format=zip -o "$env:RUNNER_TEMP/codas-workspace-source.zip" HEAD clients/windows clients/shared/network_view
+          if ($LASTEXITCODE -ne 0) { throw 'Source archive failed' }
+      - uses: actions/upload-artifact@v7.0.2
+        with:
+          name: Codas-Windows-DCE-Workspace-Lite-Setup
+          path: |
+            clients/windows/dist/Codas-Windows-DCE-0.2.0-standalone.2-x64-Setup.exe
+            clients/windows/dist/Codas-Windows-DCE-0.2.0-standalone.2-x64-Setup.exe.sha256
+          if-no-files-found: error
+      - uses: actions/upload-artifact@v7.0.2
+        with:
+          name: Codas-Windows-DCE-Debug-Renderer
+          path: clients/windows/dist/renderer-debug-*/
+          if-no-files-found: error
+      - uses: actions/upload-artifact@v7.0.2
+        with:
+          name: Codas-Windows-DCE-Matching-Renderer-Source
+          path: ${{ runner.temp }}/codas-workspace-source.zip
+          if-no-files-found: error

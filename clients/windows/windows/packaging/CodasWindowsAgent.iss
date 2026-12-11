@@ -1,4 +1,17 @@
-#ifdef NetworkOnboardingPreview
+#ifdef DceStandalone
+  #define AppName "Codas DCE"
+  #ifdef DceWorkspaceTools
+    #define AppVersion "0.2.0-dce-standalone.2"
+    #define OutputName "Codas-Windows-DCE-0.2.0-standalone.2-x64-Setup"
+  #else
+    #define AppVersion "0.2.0-dce-standalone.1"
+    #define OutputName "Codas-Windows-DCE-0.2.0-standalone.1-x64-Setup"
+  #endif
+  #define AppIdentity "9CEBC9D8-304B-4E56-A4A0-43B9FBF25A7A"
+  #define AppFolder "CodasWindowsDce"
+  #define AppMutexName "Local\CodasWindowsAgent-UI-v1"
+  #define ShortcutName "Codas DCE"
+#elif defined NetworkOnboardingPreview
   #define AppName "Codas Network Preview"
   #define AppVersion "0.2.0-network-preview.1"
   #define AppIdentity "76C60582-D82C-48CF-9641-D54EC0E60633"
@@ -33,7 +46,7 @@ Compression=lzma2
 SolidCompression=yes
 WizardStyle=modern
 AppMutex={#AppMutexName}
-#ifdef NetworkOnboardingPreview
+#if defined NetworkOnboardingPreview || defined DceStandalone
 CloseApplications=no
 #else
 CloseApplications=yes
@@ -41,7 +54,11 @@ CloseApplications=yes
 RestartApplications=no
 [Files]
 Source: "..\..\build\windows\x64\runner\Release\*"; DestDir: "{app}"; Flags: ignoreversion recursesubdirs createallsubdirs
+#ifdef DceStandalone
+Source: "README-DCE.txt"; DestDir: "{app}"; Flags: ignoreversion
+#else
 Source: "README-Agent.txt"; DestDir: "{app}"; Flags: ignoreversion
+#endif
 [Tasks]
 Name: "desktopicon"; Description: "Create a desktop shortcut"; Flags: unchecked
 [Icons]

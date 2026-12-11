@@ -236,6 +236,18 @@ bool FlutterWindow::OnCreate() {
           PostMessageW(GetHandle(), kExitApproved, 0, 0);
           return;
         }
+        // Explicit user choice to detach only the renderer. The independently
+        // hosted worker remains responsible for consent and task admission.
+        if (call.method_name() == "rendererExitApproved") {
+          if (!channel_ready_ || !enabled_ || !connected_ || pending_ || attention_) {
+            result->Error("RENDERER_EXIT_UNAVAILABLE", "A confirmed connected runtime is required");
+            return;
+          }
+          exit_approved_ = true;
+          result->Success();
+          PostMessageW(GetHandle(), kExitApproved, 0, 0);
+          return;
+        }
         result->NotImplemented();
       });
   flutter_controller_->engine()->SetNextFrameCallback([this]() { ShowPanel(); });

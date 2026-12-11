@@ -181,7 +181,7 @@ async function routeMcpRequest(req, res, config, runtime) {
     }
     if (payload.method === 'tools/list') {
       if (payload.params?.cursor != null) { sendJson(res, 400, { error: 'invalid_cursor' }); return true; }
-      sendJson(res, 200, { jsonrpc: '2.0', id: payload.id, result: { tools: dceAcceptanceTools() } });
+      sendJson(res, 200, { jsonrpc: '2.0', id: payload.id, result: { tools: dceAcceptanceTools(config.dceWorkspaceToolProfile) } });
       return true;
     }
     const data = config.dceAcceptanceStatus();
@@ -291,6 +291,12 @@ async function routeMcpRequest(req, res, config, runtime) {
     };
   }
 
+  if (config.dceObserveWorkspaceResult && response.statusCode >= 200 && response.statusCode < 300) {
+    const parsed = parseMcpResponseBody(response.headers["content-type"], response.body);
+    const matching = (Array.isArray(parsed) ? parsed : [parsed]).filter(m => m?.jsonrpc === "2.0" && m.id === payload.id);
+    if (matching.length !== 1) throw new Error("Unverified workspace response");
+    await config.dceObserveWorkspaceResult(payload, matching[0]);
+  }
   if (decision.openWorkspaceCalls.length && response.statusCode >= 200 && response.statusCode < 300) {
     const responsePayload = parseMcpResponseBody(
       response.headers["content-type"],

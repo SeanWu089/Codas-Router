@@ -1,6 +1,7 @@
 import {DurableObject} from 'cloudflare:workers';
 import {createHash,randomBytes,timingSafeEqual,createPrivateKey} from 'node:crypto';
 import {applyDceJournalAction} from '../../src/dce-journal-transition.js';
+import {readDceMemberPresence} from '../../src/dce-member-presence.js';
 import {isNodeId,isNetworkId} from '../../src/network-identity.js';
 import {selectDceCore,selectDceMcpIngress,createDceMcpIngress} from '../../src/dce-mcp-ingress.js';
 import {createDceWssBroker} from '../../src/dce-wss-broker.js';
@@ -10,7 +11,7 @@ import {createDceOAuthService} from '../../src/dce-oauth-service.js';
 import {createDceOAuthSqlStore} from '../../src/dce-oauth-sql-store.js';
 import {createDceOwnerAccess,createDceOwnerCheck,checkDceAccessContext,checkDcePublicKeys} from '../../src/dce-owner-access.js';
 
-const actions=new Set(['bootstrap','status','ack','acquire','verify','verify-state','renew','release','begin-revision','commit-revision','recover-revision','fetch-revision']);
+const actions=new Set(['bootstrap','status','ack','acquire','verify','verify-state','renew','release','begin-revision','commit-revision','recover-revision','fetch-revision','network-view']);
 const json=(body,status=200)=>new Response(JSON.stringify(body),{status,headers:{'content-type':'application/json; charset=utf-8','cache-control':'no-store'}});
 // Fixed diagnostic categories only. Never log URLs, request headers, query
 // parameters, RPC IDs, OAuth claims, authorization codes, or request bodies.
@@ -73,6 +74,17 @@ export class CodasDceJournal extends DurableObject{
       }
       const {actor,action,payload,packet}=await request.json();
       const c=config(this.env),token=randomBytes(32).toString('hex');
+      if(action==='network-view'){
+        if(this.env.DCE_MCP_GATEWAY_MODE!=='shared-wss-v1')return json({error:'not_found'},404);
+        if(Object.keys(payload??{}).length||packet!==undefined)return json({error:'invalid_request'},400);
+        const result=readDceMemberPresence({state:this.currentState(),actor,observe:id=>{
+          const sockets=this.ctx.getWebSockets(id).filter(ws=>ws.readyState===1);
+          const ws=this.memberSocket(id);
+          const lastPing=ws?this.ctx.getWebSocketAutoResponseTimestamp?.(ws)?.getTime():undefined;
+          return {socketCount:sockets.length,admitted:!!ws,lastPing};
+        }});
+        return result?json({result}):json({error:'not_admitted'},403);
+      }
       const result=this.ctx.storage.transactionSync(()=>{
         const row=[...this.ctx.storage.sql.exec('SELECT value FROM dce_state WHERE id=1')][0];
         const state=row?JSON.parse(row.value):null;
@@ -124,10 +136,12 @@ export default{async fetch(request,env,ctx){
           let payload;try{payload=JSON.parse(bytes.toString('utf8'));}catch{return trace('invalid_json',json({error:'invalid_request'},400));}
           // Discovery is a static public schema, not a Core or account data
           // operation. Every actual tool invocation remains OAuth fenced.
-          const modern=isModernMcp(payload,request.headers),prepared=modern?prepareModernMcp(payload,request.headers):null;
+          // Schema rollout is explicit and independent of node authorization.
+          const toolProfile=env.DCE_WORKSPACE_TOOL_PROFILE;
+          const modern=isModernMcp(payload,request.headers),prepared=modern?prepareModernMcp(payload,request.headers,toolProfile):null;
           if(prepared?.response)return trace('modern_discovery',prepared.response);
-          const discovery=modern?null:dceDiscoveryResponse(payload);if(discovery)return trace('discovery:'+payload.method,discovery);
-          const unauthorized=(invalid=false)=>{const header=challenge+', error="'+(invalid?'invalid_token':'insufficient_scope')+'", error_description="Connect Codas DCE to invoke this tool"';return trace(invalid?'invalid_token':'missing_token',dceToolAuthResponse(payload,header,invalid,modern)??new Response(null,{status:401,headers:{'cache-control':'no-store','www-authenticate':header}}));};
+          const discovery=modern?null:dceDiscoveryResponse(payload,toolProfile);if(discovery)return trace('discovery:'+payload.method,discovery);
+          const unauthorized=(invalid=false)=>{const header=challenge+', error="'+(invalid?'invalid_token':'insufficient_scope')+'", error_description="Connect Codas DCE to invoke this tool"';return trace(invalid?'invalid_token':'missing_token',dceToolAuthResponse(payload,header,invalid,modern,toolProfile)??new Response(null,{status:401,headers:{'cache-control':'no-store','www-authenticate':header}}));};
           if(!/^Bearer [^\s]+$/.test(auth)||auth.length>8200)return unauthorized(Boolean(auth));
           // Verify independent OAuth before routing. The local Router also
           // independently validates live OAuth and DCE admission at execution.

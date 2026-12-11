@@ -1,5 +1,6 @@
 /** Router-local MCP metadata and discovery. Never includes credentials or peer URLs. */
 import { peerConnectivity } from "./peer-diagnostics.js";
+import { DCE_WORKSPACE_PROFILE, workspaceLiteTools } from "./dce-workspace-tools.js";
 const DEVICE_TOOL = {
   name: "codassol_list_devices",
   description: "Discover the user's registered Codas devices and their current routing readiness. Use this before choosing a computer when the user has not specified one; ask the user when more than one candidate fits. Device presence alone does not guarantee command execution.",
@@ -10,7 +11,7 @@ const DEVICE_TOOL = {
 // Explicit, read-only DCE acceptance surface. Do not advertise backend
 // mutation tools when the isolated Router policy would reject them.
 export const DCE_STATUS_TOOL = 'codas_dce_status';
-export function dceAcceptanceTools() {
+export function dceAcceptanceTools(profile) {
   const readOnly = { readOnlyHint: true, destructiveHint: false, idempotentHint: true };
   const tools = [
     { name: DCE_STATUS_TOOL, description: 'Read a fresh DCE Core receipt. Distinct from the legacy Codas device directory.', inputSchema: { type: 'object', properties: {}, additionalProperties: false }, annotations: readOnly },
@@ -20,7 +21,8 @@ export function dceAcceptanceTools() {
   ];
   // Explicit per-tool auth metadata; the public catalog contains no device
   // names, roots, credentials, grant state, or dynamically discovered data.
-  return tools.map(tool=>({...tool,securitySchemes:[{type:'oauth2',scopes:['mcp:invoke']}],_meta:{securitySchemes:[{type:'oauth2',scopes:['mcp:invoke']}]}}));
+  const catalog=profile===DCE_WORKSPACE_PROFILE?[...tools.slice(0,2),...workspaceLiteTools()]:tools;
+  return catalog.map(tool=>({...tool,securitySchemes:[{type:'oauth2',scopes:['mcp:invoke']}],_meta:{securitySchemes:[{type:'oauth2',scopes:['mcp:invoke']}]}}));
 }
 
 export function addRouterTools(message) {

@@ -5,6 +5,7 @@ import { randomUUID } from 'node:crypto';
 import { readFile, writeFile, mkdir, realpath, stat, rename, lstat } from 'node:fs/promises';
 import path from 'node:path';
 import os from 'node:os';
+import { fileURLToPath } from 'node:url';
 import { startManagedBackend, BACKEND_URL, BACKEND_PORT } from './managed-backend.mjs';
 import { AgentConfigStore } from './core/src/agent-config.js';
 import { enrollAgent, runAgent } from './core/src/agent.js';
@@ -127,26 +128,56 @@ async function start(message) {
     if(message.localConsent!==true) fail('LOCAL_CONSENT_REQUIRED');
     // Only a fresh local start action can select this session grant.
     const authorizationMode=message.authorizationMode==='session-v1'?'session-v1':'per-task';
+    const manifestFile=fileURLToPath(new URL('./release-manifest.json',import.meta.url));
+    let manifest={};
+    try{manifest=JSON.parse((await readFile(manifestFile,'utf8')).replace(/^\uFEFF/,''));}catch(e){if(e.code!=='ENOENT')throw e;}
+    const dceOnly=manifest.dceStandalone===true||message.dceStandalone===true;
+    const workspaceToolProfile=dceOnly&&manifest.workspaceToolsSupported===true&&message.workspaceToolProfile==='workspace-lite-v1'&&authorizationMode==='session-v1'?'workspace-lite-v1':undefined;
     const origin=validateOrigin(message.endpoint);
     sessionOrigin=origin;
-    store=pinnedConfigStore(new AgentConfigStore(path.join(stateDir,'agent.json')),origin);
+    const localStore=new AgentConfigStore(path.join(stateDir,'agent.json'));
+    store=dceOnly?localStore:pinnedConfigStore(localStore,origin);
     const roots=await validateWorkspace(message.workspace);
     const root=roots[0];
     let config=await readPaired();
     if(config) {
-      if(config.routerUrl!==origin || config.devspace?.baseUrl!==BACKEND_URL ||
+      if((!dceOnly&&config.routerUrl!==origin) || config.devspace?.baseUrl!==BACKEND_URL ||
           config.device?.platform!=='win32' || !Array.isArray(config.device.roots) || !config.device.roots.length ||
           config.device.roots.some(r=>typeof r!=='string')) fail('PAIRING_PROFILE_MISMATCH');
     }
     // Materialize an explicitly owner-provisioned production profile before
     // starting the managed backend. Missing or invalid DCE provisioning
     // fails closed; it is not permission to switch back to legacy SSE.
-    const candidateDir=path.join(process.env.LOCALAPPDATA,'CodasWindowsNetworkPreview','network-v2');
+    let candidateDir=path.join(process.env.LOCALAPPDATA,'CodasWindowsNetworkPreview','network-v2');
     const {createWindowsPrivateDirectoryAdapter}=await import('./network-state-acl.mjs');
-    const verify=createWindowsPrivateDirectoryAdapter({appFolder:'CodasWindowsNetworkPreview',batchRead:true});
-    const {prepareProductionDceProfile}=await import('./network-router/src/dce-production-profile.js');
-    await prepareProductionDceProfile({directory:candidateDir,verifyPrivateDirectory:verify,
-      legacyDevice:config?.device,approvedRoots:roots,localConsent:authorizationMode==='session-v1'});
+    let verify=createWindowsPrivateDirectoryAdapter({appFolder:'CodasWindowsNetworkPreview',batchRead:true});
+    if(dceOnly){
+      if(!config||authorizationMode!=='session-v1')fail('DCE_LOCAL_CONSENT_REQUIRED');
+      const {existingDceSelection}=await import('./network-router/src/dce-existing-state.js');
+      const selected=await existingDceSelection({localAppData:process.env.LOCALAPPDATA,
+        verifyPrivateDirectory:appFolder=>createWindowsPrivateDirectoryAdapter({appFolder,isolatedBeta:true,batchRead:true})});
+      candidateDir=selected.directory;verify=selected.verify;
+      if(selected.pin.endpoint!==origin)fail('DCE_PROFILE_UNVERIFIED');
+      // Refuse an incomplete capability upgrade before starting DevSpace.
+      if(workspaceToolProfile){
+        const {verifyWorkspaceGrant}=await import('./network-router/src/dce-workspace-grant.js');
+        const {createDcePrivateStorage}=await import('./network-router/src/dce-private-storage.js');
+        const file=path.join(candidateDir,'dce-workspace-grant.json');
+        try{
+          await createDcePrivateStorage({directory:candidateDir,verifyPrivateDirectory:verify}).checkFile(file,32768);
+          await verifyWorkspaceGrant({grant:JSON.parse(await readFile(file,'utf8')),identity:selected.pin,issuer:origin,ownerPublicKey:selected.profile.ownerPublicKey,localRoots:roots});
+        }catch{fail('DCE_WORKSPACE_GRANT_REQUIRED');}
+      }
+      // Fail before starting the backend if the previous member still owns
+      // its port. The operator coordinates an exclusive, reversible handoff.
+      const {createServer}=await import('node:net');
+      const probe=createServer();
+      await new Promise((resolve,reject)=>{probe.once('error',()=>reject(Error('DCE_MEMBER_ALREADY_RUNNING')));probe.listen(selected.profile.port,'127.0.0.1',()=>probe.close(resolve));});
+    }else{
+      const {prepareProductionDceProfile}=await import('./network-router/src/dce-production-profile.js');
+      await prepareProductionDceProfile({directory:candidateDir,verifyPrivateDirectory:verify,
+        legacyDevice:config?.device,approvedRoots:roots,localConsent:authorizationMode==='session-v1'});
+    }
     diagnostic('backend','checking');
     backend=await startManagedBackend({stateDir,root:roots,previousRoots:config?.device.roots,isStopping:()=>stopping,onExit:()=>{if(!stopping){send({type:'error',code:'BUNDLED_BACKEND_UNAVAILABLE'});void stop();}}});
     process.env.CODASSOL_DEVSPACE_AUTH_FILE=backend.authFile;
@@ -180,7 +211,7 @@ async function start(message) {
           if(kind.type==='protocol')return true;
           return authorizeSessionTool({mode:authorizationMode,kind,job,getState:()=>({enabled:active&&!stopping,connected:active&&!stopping}),verifyBackend:()=>verifyApprovedBackend(root)});
         };
-        coreCandidate=await startDceDesktopCandidate({directory:candidateDir,verifyPrivateDirectory:verify,localRouter:{label:os.hostname(),roots,backendPort:BACKEND_PORT,hasConsent:()=>active&&!stopping,checkBackend:async()=>{await backend.check();return !stopping;},accessToken,authorizePayload,proxy:process.env.HTTPS_PROXY||process.env.https_proxy||process.env.HTTP_PROXY||process.env.http_proxy||undefined}});
+        coreCandidate=await startDceDesktopCandidate({directory:candidateDir,verifyPrivateDirectory:verify,localRouter:{label:os.hostname(),roots,workspaceToolProfile,backendPort:BACKEND_PORT,hasConsent:()=>active&&!stopping,checkBackend:async()=>{await backend.check();return !stopping;},accessToken,authorizePayload,proxy:process.env.HTTPS_PROXY||process.env.https_proxy||process.env.HTTP_PROXY||process.env.http_proxy||undefined}});
         if(!coreCandidate)fail('DCE_PROFILE_UNVERIFIED');
         if(stopping){await coreCandidate.stop();return;}
         // Publish status independently of the renderer. Match the Mac DCE
@@ -201,6 +232,7 @@ async function start(message) {
         return;
       }
     } catch(e){if(e.code!=='ENOENT'||candidatePresent)throw e;}
+    if(dceOnly)fail('DCE_PROVISIONING_REQUIRED');
     // The legacy origin is irrelevant to a provisioned local DCE contender.
     void probePublic(true);
     if(!config) {
@@ -227,7 +259,7 @@ async function start(message) {
     if(!stopping) state('stopped');
   } catch(e) {
     if(!stopping) {
-      const known=['WINDOWS_REQUIRED','LOCAL_CONSENT_REQUIRED','HTTPS_ORIGIN_REQUIRED','LEGACY_INGRESS_RETIRED','WORKSPACE_REQUIRED','WORKSPACE_SCOPE_REQUIRED','APPROVED_BACKEND_CONFIG_REQUIRED','BACKEND_SCOPE_MISMATCH','APPROVED_BACKEND_UNAVAILABLE','BUNDLED_BACKEND_MISSING','BUNDLED_BACKEND_UNAVAILABLE','PAIRING_PROFILE_MISMATCH','PAIRING_REQUIRED','DCE_PROFILE_UNVERIFIED','DCE_LOCAL_CONSENT_REQUIRED','DCE_PROVISIONING_REQUIRED'];
+      const known=['WINDOWS_REQUIRED','LOCAL_CONSENT_REQUIRED','HTTPS_ORIGIN_REQUIRED','LEGACY_INGRESS_RETIRED','WORKSPACE_REQUIRED','WORKSPACE_SCOPE_REQUIRED','APPROVED_BACKEND_CONFIG_REQUIRED','BACKEND_SCOPE_MISMATCH','APPROVED_BACKEND_UNAVAILABLE','BUNDLED_BACKEND_MISSING','BUNDLED_BACKEND_UNAVAILABLE','PAIRING_PROFILE_MISMATCH','PAIRING_REQUIRED','DCE_PROFILE_UNVERIFIED','DCE_LOCAL_CONSENT_REQUIRED','DCE_PROVISIONING_REQUIRED','DCE_MEMBER_ALREADY_RUNNING','DCE_WORKSPACE_GRANT_REQUIRED'];
       const code=known.includes(e?.message)?e.message:
         stage==='sse'&&e?.code==='SSE_UNAVAILABLE'?'SSE_UNAVAILABLE':
         stage==='sse'&&[401,403].includes(e?.status)?'SSE_AUTH_REJECTED':

@@ -18,6 +18,9 @@ import 'network_onboarding.dart';
 
 import 'package:codas_network_view/network_overview.dart';
 
+const _dceStandalone = bool.fromEnvironment('CODAS_DCE_STANDALONE');
+const _dceWorkspaceTools = bool.fromEnvironment('CODAS_DCE_WORKSPACE_TOOLS');
+
 // Uses only the locally paired Agent credential; never an admin token.
 // This is display data, not election proof or a remote execution grant.
 class LiveNetworkDirectory extends ChangeNotifier {
@@ -47,6 +50,7 @@ class LiveNetworkDirectory extends ChangeNotifier {
     if (_busy ||
         _disposed ||
         !Platform.isWindows ||
+        _dceStandalone ||
         dceActive() ||
         !model.paired) {
       return;
@@ -124,12 +128,36 @@ class AgentModel extends ChangeNotifier {
   CoreDisplayDevice? _coreDevice;
   NetworkOverview? networkView;
   String? electedRole;
+  int? _confirmedCoreEpoch;
+  bool _dceTransportConnected = false;
+  // Role presentation is not request admission. The worker can briefly
+  // fence execution while checking the same live lease. A fresh signed
+  // directory view may retain that role, never extend execution rights.
+  String? get displayedRole {
+    final view = networkView;
+    if (electedRole == 'recovering' &&
+        connected &&
+        _dceTransportConnected &&
+        error.isEmpty &&
+        _confirmedCoreEpoch != null &&
+        view != null &&
+        view.fresh &&
+        !view.pending &&
+        view.epoch == _confirmedCoreEpoch &&
+        view.coreId == view.localId) {
+      return 'core';
+    }
+    return electedRole;
+  }
+
   Timer? _candidateExpiry;
   Timer? _networkViewExpiry;
   void _clearCandidate() {
     _candidateExpiry?.cancel();
     _candidateExpiry = null;
     electedRole = null;
+    _confirmedCoreEpoch = null;
+    _dceTransportConnected = false;
   }
 
   CoreDisplayDevice? get coreDevice {
@@ -211,7 +239,24 @@ class AgentModel extends ChangeNotifier {
       if (profile['paired'] == true &&
           profile['endpoint'] is String &&
           profile['workspace'] is String) {
-        endpoint = validateCoordinatorOrigin(profile['endpoint'] as String);
+        var savedOrigin = profile['endpoint'] as String;
+        if (_dceStandalone) {
+          // Display only. The native worker independently checks ACL, pin,
+          // live signed membership and the observation floor before startup.
+          final selection = jsonDecode(
+            await File(
+              '$base\\CodasWindowsDceSelection\\network-v2\\selection.json',
+            ).readAsString(),
+          );
+          if (selection is! Map ||
+              selection['version'] != 1 ||
+              selection['endpoint'] is! String) {
+            return;
+          }
+          savedOrigin = selection['endpoint'] as String;
+        }
+        if (disposed || enabled) return;
+        endpoint = validateCoordinatorOrigin(savedOrigin);
         paired = true;
         workspace = profile['workspaces'] is List
             ? (profile['workspaces'] as List).whereType<String>().join('\n')
@@ -281,6 +326,9 @@ class AgentModel extends ChangeNotifier {
         'pairing': pairing,
         'localConsent': true,
         'authorizationMode': 'session-v1',
+        if (_dceStandalone) 'dceStandalone': true,
+        if (_dceStandalone && _dceWorkspaceTools)
+          'workspaceToolProfile': 'workspace-lite-v1',
       });
     } catch (e) {
       if (generation == _generation) {
@@ -391,6 +439,14 @@ class AgentModel extends ChangeNotifier {
                     ['candidate', 'follower'].contains(value['coreRole'])
               ? 'non-core'
               : 'recovering';
+          _dceTransportConnected =
+              value['transport'] == 'WSS' &&
+              value['transportConnected'] == true;
+          if (electedRole == 'core') {
+            _confirmedCoreEpoch = value['coreEpoch'] as int;
+          } else if (electedRole == 'non-core' || !_dceTransportConnected) {
+            _confirmedCoreEpoch = null;
+          }
           if (value['transport'] == 'WSS') {
             phase = value['transportConnected'] == true
                 ? 'connected'
@@ -401,12 +457,16 @@ class AgentModel extends ChangeNotifier {
           }
           _candidateExpiry = Timer(const Duration(seconds: 4), () {
             electedRole = 'recovering';
+            _confirmedCoreEpoch = null;
+            _dceTransportConnected = false;
             phase = 'reconnecting';
             networkView = networkView?.stale();
             changed();
           });
         } else {
           electedRole = 'recovering';
+          _confirmedCoreEpoch = null;
+          _dceTransportConnected = false;
         }
         break;
       case 'networkView':
@@ -417,12 +477,19 @@ class AgentModel extends ChangeNotifier {
         if (next != null &&
             (networkView == null || next.epoch >= networkView!.epoch)) {
           networkView = next;
+          if (next.pending ||
+              next.coreId != next.localId ||
+              (_confirmedCoreEpoch != null &&
+                  next.epoch != _confirmedCoreEpoch)) {
+            _confirmedCoreEpoch = null;
+          }
           _networkViewExpiry = Timer(const Duration(seconds: 20), () {
             networkView = networkView?.stale();
             changed();
           });
         } else {
           networkView = networkView?.stale();
+          _confirmedCoreEpoch = null;
         }
         break;
       case 'state':
@@ -490,6 +557,8 @@ class AgentModel extends ChangeNotifier {
         if (approval?['id'] == message['id']) approval = null;
         break;
       case 'error':
+        _confirmedCoreEpoch = null;
+        _dceTransportConnected = false;
         _coreDevice = null;
         if (electedRole != null) {
           _candidateExpiry?.cancel();
@@ -802,24 +871,50 @@ class _AgentPageState extends State<AgentPage>
     }
     _exitBusy = true;
     try {
-      final accepted = await showDialog<bool>(
+      final accepted = await showDialog<String>(
         context: context,
         builder: (ctx) => AlertDialog(
           title: const Text('退出 Codas？'),
-          content: const Text('退出将停止接收新任务。仅隐藏窗口不会关闭已授权的访问会话。已运行的操作可能仍在完成。'),
+          content: const Text(
+            '退出并停止访问将关闭运行时。仅退出界面会保留已授权的连接和任务，重新打开 Codas 即可接回界面。',
+          ),
           actions: [
             TextButton(
-              onPressed: () => Navigator.pop(ctx, false),
+              onPressed: () => Navigator.pop(ctx, 'cancel'),
               child: const Text('取消'),
             ),
+            if (nativeTray &&
+                model.connected &&
+                model.electedRole != null &&
+                model.approval == null &&
+                model.error.isEmpty &&
+                _candidateBridge == null)
+              TextButton(
+                onPressed: () => Navigator.pop(ctx, 'renderer'),
+                child: const Text('仅退出界面'),
+              ),
             FilledButton(
-              onPressed: () => Navigator.pop(ctx, true),
+              onPressed: () => Navigator.pop(ctx, 'stop'),
               child: const Text('退出并停止访问'),
             ),
           ],
         ),
       );
-      if (accepted != true || !mounted) return;
+      if (!mounted) return;
+      if (accepted == 'renderer') {
+        if (!nativeTray ||
+            !model.connected ||
+            model.electedRole == null ||
+            model.approval != null ||
+            model.error.isNotEmpty ||
+            _candidateBridge != null) {
+          return;
+        }
+        await _syncTray();
+        await tray.invokeMethod<void>('rendererExitApproved');
+        return;
+      }
+      if (accepted != 'stop') return;
       await model.stop();
       if (!mounted) return;
       if (model.enabled || model.phase == 'stop_failed') {
@@ -1054,9 +1149,9 @@ class _AgentPageState extends State<AgentPage>
   }
 
   String get title => switch (model.phase) {
-    _ when model.enabled && model.electedRole == 'core' => 'Core',
-    _ when model.enabled && model.electedRole == 'non-core' => 'Non-Core',
-    _ when model.enabled && model.electedRole == 'recovering' => '正在同步',
+    _ when model.enabled && model.displayedRole == 'core' => 'Core',
+    _ when model.enabled && model.displayedRole == 'non-core' => 'Non-Core',
+    _ when model.enabled && model.displayedRole == 'recovering' => '正在同步',
     'connected' when model.connected => '已连接',
     'connecting' => '正在连接',
     'reconnecting' => '正在重连',
@@ -1090,6 +1185,8 @@ class _AgentPageState extends State<AgentPage>
     'DCE_PROVISIONING_REQUIRED' => '需要由网络所有者完成 DCE 配置签发。原设备身份保持不变。',
     'DCE_PROFILE_UNVERIFIED' => 'DCE 配置未通过验证，未切换到旧连接方式。',
     'DCE_LOCAL_CONSENT_REQUIRED' => 'DCE 需要已配对设备的本地访问授权。',
+    'DCE_WORKSPACE_GRANT_REQUIRED' => '完整工具需要网络所有者签名的工作目录授权；原有设备身份不变。',
+    'DCE_MEMBER_ALREADY_RUNNING' => '原有 DCE 成员服务仍在运行，请先完成独占运行时交接。',
     _ => '未能完成连接或配对，请检查配置与已授权的本地运行环境。',
   };
 
