@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { validateOrigin, pinnedConfigStore, probeCoordinator, classifyJob, canApprove, authorizeSessionTool, desktopCandidateMode } from '../desktop-policy.mjs';
+import { validateOrigin, pinnedConfigStore, probeCoordinator, classifyJob, canApprove, authorizeSessionTool, desktopCandidateMode, isDceLocalMetadata } from '../desktop-policy.mjs';
 test('present DCE profile cannot silently downgrade an unknown or unapproved mode',()=>{
   const approved={version:1,localConsent:true};
   assert.equal(desktopCandidateMode(approved),'membership');
@@ -111,4 +111,11 @@ test('explicit fixed-drive paths and multiple roots, no system or UNC expansion'
  for(const value of ['C:\\','C:\\Windows','C:\\Users\\Other','C:\\Users\\Fixture\\AppData','\\\\server\\share','E:relative'])assert.throws(()=>validateWindowsRootScope(value,home,system));
  assert.deepEqual(parseWorkspaceRoots('E:\\Projects\nC:\\Users\\Fixture\\Desktop\ne:\\projects').map(x=>x.toLowerCase()),['e:\\projects','c:\\users\\fixture\\desktop']);
  assert.throws(()=>parseWorkspaceRoots(''));
+});
+
+test('DCE router metadata admits only exact zero-argument local status and device calls',()=>{
+  const call=(name,args={})=>({jsonrpc:'2.0',method:'tools/call',params:{name,arguments:args}});
+  assert.equal(isDceLocalMetadata(call('codas_dce_status')),true);
+  assert.equal(isDceLocalMetadata(call('codassol_list_devices')),true);
+  for(const payload of [call('exec_command'),call('read'),call('codas_dce_status',{extra:true}),call('codassol_list_devices',[]),call('codas_dce_status',null),{...call('codas_dce_status'),jsonrpc:'1.0'}])assert.equal(isDceLocalMetadata(payload),false);
 });

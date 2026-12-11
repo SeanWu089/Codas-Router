@@ -152,6 +152,19 @@ async function routeMcpRequest(req, res, config, runtime) {
     }
     return false;
   }
+  // The opt-in acceptance Router defers its outer guard for MCP only.
+  // Metadata reads already perform a fresh guard immediately before their
+  // response. Retain the original early guard for every other MCP tool,
+  // including workspace/token work, and keep the final dispatch guard.
+  const acceptanceMetadata = config.dceAcceptanceStatus && !Array.isArray(payload) &&
+    (payload?.method === 'tools/list' || (payload?.method === 'tools/call' &&
+      [DCE_STATUS_TOOL, 'codassol_list_devices'].includes(payload.params?.name)));
+  if (config.dceAcceptanceStatus && !acceptanceMetadata) {
+    let permitted = false;
+    try { permitted = await config.dceRequestGuard() === true; } catch {}
+    if (!permitted) { sendJson(res, 503, { error: 'core_authority_unavailable' }); return true; }
+  }
+  if (config.dceAcceptanceStatus && !await authorizeDcePublicRequest(config, req, res)) return true;
   if (config.dceAuthorizePayload && await config.dceAuthorizePayload(payload) !== true) {
     sendJson(res, 403, { error: "dce_local_scope_denied" });
     return true;
@@ -893,6 +906,17 @@ export function createRouterServer(config = loadConfig(), runtime = null) {
   const usage = new TrafficUsage({ stateDir: runtime?.stateDir || config.stateDir, persist: Boolean(runtime?.stateDir || config.stateDir) });
   const server = http.createServer(async (req, res) => {
     if (config.dceRequestGuard) {
+      // The acceptance-only MCP handler owns its early/final checks. Do
+      // not let an unguarded request traverse generic Router handlers.
+      if (config.dceAcceptanceStatus && req.method === "POST" && req.url === "/mcp") {
+        usage.track(req, res);
+        try {
+          if (!await routeMcpRequest(req, res, config, runtime)) sendJson(res, 403, { error: "dce_route_not_enabled" });
+        } catch (error) {
+          sendJson(res, 502, { error: error?.code || "mcp_routing_failed", message: error instanceof Error ? error.message : String(error) });
+        }
+        return;
+      }
       let permitted = false;
       try { permitted = await config.dceRequestGuard() === true; } catch {}
       if (!permitted) {
@@ -1001,6 +1025,12 @@ export function createRouterServer(config = loadConfig(), runtime = null) {
       return;
     }
 
+    // A fenced DCE request must be handled by its explicit route. Never
+    // fall through to the generic backend proxy without a dispatch guard.
+    if (config.dceRequestGuard) {
+      sendJson(res, 403, { error: "dce_route_not_enabled" });
+      return;
+    }
     const upstream = http.request(
       {
         host: config.backendHost,

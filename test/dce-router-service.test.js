@@ -21,12 +21,13 @@ import { createBetaExecutionPolicy } from '../scripts/dce-mcp-probe/beta-executi
 
 test('opt-in DCE MCP discovery and unique receipts require a fresh elected Core and public authorization',async t=>{
   const net=newNetworkIdentity(),a=net.coreNodeId,b=newNodeId(),issuer='https://fixture.example.test';
-  let leader=a,epoch=1;const services=[];
+  let leader=a,epoch=1,checks=0,oauthChecks=0,denyAtOAuth=null,loseAtOAuth=null;const services=[];
   t.after(async()=>{await Promise.all(services.map(s=>s.stop()));});
-  const access={issuer,async authorize(token){if(token!=='fixture-public')throw Object.assign(Error('invalid'),{code:'invalid_token'});},unauthorizedHeaders(){return {'www-authenticate':'Bearer'};}};
+  const access={issuer,async authorize(token){oauthChecks++;if(oauthChecks===loseAtOAuth)leader=b;if(token!=='fixture-public'||oauthChecks===denyAtOAuth)throw Object.assign(Error('invalid'),{code:'invalid_token'});},unauthorizedHeaders(){return {'www-authenticate':'Bearer'};}};
   async function start(id,label){
-    const supervisor={async step(){return leader===id?{role:'core',mayServe:true,epoch}:{role:'follower',mayServe:false};},async authorizeRequest(){return leader===id;},stop(){}};
-    const s=await startDceRouterService({identity:{networkId:net.networkId,nodeId:id},supervisor,runtime:{localDeviceId:id},acceptance:{label,issuer,transport:'WSS'},config:{listenHost:'127.0.0.1',listenPort:0,backendHost:'127.0.0.1',backendPort:1,backendTimeoutMs:1000,dcePublicAccess:access,dceLocalAccessToken:async()=>{throw Error('discovery must not access backend token');},dceAuthorizePayload:createBetaExecutionPolicy({root:'/Fixture',nodeId:id,active:()=>true})},intervalMs:5000});services.push(s);return s;
+    const supervisor={async step(){return leader===id?{role:'core',mayServe:true,epoch}:{role:'follower',mayServe:false};},async authorizeRequest(){checks++;return leader===id;},stop(){}};
+    const devices=new DeviceRegistry();devices.register({id,platform:'win32',presence:'static',roots:['/Fixture']});
+    const s=await startDceRouterService({identity:{networkId:net.networkId,nodeId:id},supervisor,runtime:{localDeviceId:id,devices,catalog:{list:()=>[{id,name:label,platform:'win32',kind:'router'}]}},acceptance:{label,issuer,transport:'WSS'},config:{listenHost:'127.0.0.1',listenPort:0,backendHost:'127.0.0.1',backendPort:1,backendTimeoutMs:1000,dcePublicAccess:access,dceLocalAccessToken:async()=>{throw Error('discovery must not access backend token');},dceAuthorizePayload:createBetaExecutionPolicy({root:'/Fixture',nodeId:id,active:()=>true})},intervalMs:5000});services.push(s);return s;
   }
   const mac=await start(a,'Mac'),wpc=await start(b,'WPC');
   const call=(s,method,params={},token='fixture-public')=>fetch(s.origin+'/mcp',{method:'POST',headers:{authorization:'Bearer '+token,'content-type':'application/json',connection:'close'},body:JSON.stringify({jsonrpc:'2.0',id:1,method,params})});
@@ -35,7 +36,13 @@ test('opt-in DCE MCP discovery and unique receipts require a fresh elected Core 
   assert.equal((await call(mac,'tools/call',statusArgs,'bad')).status,401);
   assert.equal((await call(mac,'tools/call',{...statusArgs,arguments:{extra:true}})).status,403);
   const receipt=async(s,label,e)=>{const r=await call(s,'tools/call',statusArgs);assert.equal(r.status,200);const data=(await r.json()).result.structuredContent;assert.equal(data.architecture,'DCE');assert.equal(data.transport,'WSS');assert.equal(data.issuer,issuer);assert.equal(data.core,label);assert.equal(data.epoch,e);assert.match(data.receipt_id,/^[0-9a-f-]{36}$/);return data.receipt_id;};
-  const first=await receipt(mac,'Mac',1);assert.notEqual(await receipt(mac,'Mac',1),first);assert.equal((await call(wpc,'tools/list')).status,503);
+  const before=checks;const first=await receipt(mac,'Mac',1);assert.equal(checks-before,1,'metadata must use exactly one fresh authority proof');
+  const beforeDevices=checks;const devices=await call(mac,'tools/call',{name:'codassol_list_devices',arguments:{}});assert.equal(devices.status,200);assert.equal((await devices.json()).result.structuredContent.localDeviceId,a);assert.equal(checks-beforeDevices,1);
+  denyAtOAuth=oauthChecks+2;assert.equal((await call(mac,'tools/call',statusArgs)).status,401,'retain final OAuth check');denyAtOAuth=null;
+  assert.notEqual(await receipt(mac,'Mac',1),first);assert.equal((await call(wpc,'tools/list')).status,503);
+  loseAtOAuth=oauthChecks+2;
+  const fenced=await call(mac,'tools/call',statusArgs).then(r=>r.status,error=>{assert.equal(error.cause?.code,'UND_ERR_SOCKET');return 'closed';});
+  assert.ok([503,'closed'].includes(fenced),'loss after early auth must fail final guard');loseAtOAuth=null;
   leader=b;epoch=2;await mac.tick();await wpc.tick();assert.equal((await call(mac,'tools/call',statusArgs)).status,503);assert.notEqual(await receipt(wpc,'WPC',2),first);
 });
 

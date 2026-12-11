@@ -23,7 +23,9 @@ jobs:
           node-version: "22"
 
       - name: Run tests
-        run: npm test
+        run: |
+          npm ci --ignore-scripts --omit=optional
+          npm test
 
       - name: Test production helpers without accessing production
         run: python3 -B -m unittest discover -s scripts/mac/production -p 'test_*.py' -v

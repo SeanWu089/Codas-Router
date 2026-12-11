@@ -67,7 +67,7 @@ export function createWindowsPrivateDirectoryAdapter({
   const localAppData = envValue("LOCALAPPDATA"), systemRoot = envValue("SystemRoot");
   if (platform !== "win32" || !localAppData || !systemRoot) reject();
   const base = path.resolve(localAppData);
-  if (!["CodasWindowsAgent", "CodasWindowsNetworkPreview", "CodasDceCandidateExport"].includes(appFolder) &&
+  if (!["CodasWindowsAgent", "CodasWindowsNetworkPreview", "CodasDceCandidateExport", "CodasWindowsRuntime"].includes(appFolder) &&
       !(isolatedBeta === true && /^CodasDceBeta\d{8}$/.test(appFolder))) reject();
   const parent = path.join(base,appFolder);
   const stateDir = path.join(parent,"network-v2");

@@ -1,6 +1,7 @@
 import 'dart:math' as math;
 
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 
 // Display-only data. Never use a view snapshot for election or admission.
 enum NetworkPresence { online, offline, unknown }
@@ -31,6 +32,51 @@ class NetworkDevice {
     'linux' => 'Linux',
     _ => 'Device',
   };
+}
+
+class _PhoneSilhouette extends CustomPainter {
+  const _PhoneSilhouette({required this.isIPhone, required this.color});
+  final bool isIPhone;
+  final Color color;
+
+  @override
+  void paint(Canvas canvas, Size size) {
+    canvas.save();
+    canvas.translate(size.width / 2, size.height / 2);
+    canvas.scale(math.min(size.width, size.height) / 64);
+    canvas.translate(-32, -32);
+    final outline = Paint()
+      ..color = color
+      ..style = PaintingStyle.stroke
+      ..strokeWidth = 4.6
+      ..strokeCap = StrokeCap.round;
+    final fill = Paint()..color = color;
+    canvas.drawRRect(
+      RRect.fromRectAndRadius(
+        const Rect.fromLTWH(17, 6, 30, 52),
+        Radius.circular(isIPhone ? 8 : 4),
+      ),
+      outline,
+    );
+    if (isIPhone) {
+      canvas.drawRRect(
+        RRect.fromRectAndRadius(
+          const Rect.fromLTWH(26, 11, 12, 4.5),
+          const Radius.circular(2),
+        ),
+        fill,
+      );
+      outline.strokeWidth = 3.0;
+      canvas.drawLine(const Offset(26, 52), const Offset(38, 52), outline);
+    } else {
+      canvas.drawCircle(const Offset(32, 13), 2.6, fill);
+    }
+    canvas.restore();
+  }
+
+  @override
+  bool shouldRepaint(covariant _PhoneSilhouette oldDelegate) =>
+      isIPhone != oldDelegate.isIPhone || color != oldDelegate.color;
 }
 
 class NetworkOverview {
@@ -135,11 +181,15 @@ class NetworkOverviewPanel extends StatefulWidget {
     required this.view,
     this.compact = false,
     this.showPlatform = true,
+    this.spaciousMac = false,
+    this.onBack,
     this.order,
+    this.onOrderChanged,
   });
   final NetworkOverview? view;
-  final bool compact, showPlatform;
+  final bool compact, showPlatform, spaciousMac;
   final List<String>? order;
+  final VoidCallback? onOrderChanged, onBack;
   @override
   State<NetworkOverviewPanel> createState() => _NetworkOverviewPanelState();
 }
@@ -175,6 +225,7 @@ class _NetworkOverviewPanelState extends State<NetworkOverviewPanel> {
         ..clear()
         ..addAll(ids);
     });
+    widget.onOrderChanged?.call();
   }
 
   Widget deviceList(List<NetworkDevice> rows) => DecoratedSliver(
@@ -274,7 +325,7 @@ class _NetworkOverviewPanelState extends State<NetworkOverviewPanel> {
     return Padding(
       padding: EdgeInsets.symmetric(
         horizontal: 12,
-        vertical: widget.compact ? 5 : 10,
+        vertical: widget.spaciousMac ? 8 : (widget.compact ? 5 : 10),
       ),
       child: Row(
         children: [
@@ -285,7 +336,19 @@ class _NetworkOverviewPanelState extends State<NetworkOverviewPanel> {
               color: _paper,
               borderRadius: BorderRadius.circular(10),
             ),
-            child: Icon(d.icon, size: widget.compact ? 20 : 23, color: _ink),
+            child:
+                d.formFactor == 'phone' &&
+                    (d.platform == 'ios' || d.platform == 'android')
+                ? Center(
+                    child: CustomPaint(
+                      size: Size.square(widget.compact ? 25 : 28),
+                      painter: _PhoneSilhouette(
+                        isIPhone: d.platform == 'ios',
+                        color: _ink,
+                      ),
+                    ),
+                  )
+                : Icon(d.icon, size: widget.compact ? 20 : 23, color: _ink),
           ),
           const SizedBox(width: 10),
           Expanded(
@@ -293,41 +356,44 @@ class _NetworkOverviewPanelState extends State<NetworkOverviewPanel> {
               crossAxisAlignment: CrossAxisAlignment.start,
               mainAxisSize: MainAxisSize.min,
               children: [
-                Text(
-                  d.name,
-                  maxLines: 1,
-                  overflow: TextOverflow.ellipsis,
-                  style: const TextStyle(
-                    fontSize: 14,
-                    fontWeight: FontWeight.w700,
-                    color: _ink,
-                  ),
-                ),
-                if (widget.showPlatform || core) const SizedBox(height: 2),
-                if (widget.showPlatform || core)
-                  Row(
-                    children: [
-                      if (widget.showPlatform)
-                        Flexible(
-                          child: Text(
-                            d.platformLabel,
-                            style: const TextStyle(fontSize: 11, color: _muted),
-                          ),
+                Row(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    Flexible(
+                      child: Text(
+                        d.name,
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: const TextStyle(
+                          fontSize: 14,
+                          fontWeight: FontWeight.w700,
+                          color: _ink,
                         ),
-                      if (core) ...[
-                        if (widget.showPlatform)
-                          const Text(' · ', style: TextStyle(color: _muted)),
-                        const Text(
-                          'Core',
-                          style: TextStyle(
-                            fontSize: 11,
-                            fontWeight: FontWeight.w700,
-                            color: _red,
-                          ),
+                      ),
+                    ),
+                    if (core) ...[
+                      const SizedBox(width: 7),
+                      const Text(
+                        'CORE',
+                        style: TextStyle(
+                          fontSize: 8,
+                          fontWeight: FontWeight.w600,
+                          letterSpacing: 0.8,
+                          color: _red,
                         ),
-                      ],
+                      ),
                     ],
+                  ],
+                ),
+                if (widget.showPlatform) ...[
+                  const SizedBox(height: 2),
+                  Text(
+                    d.platformLabel,
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: const TextStyle(fontSize: 11, color: _muted),
                   ),
+                ],
               ],
             ),
           ),
@@ -344,6 +410,98 @@ class _NetworkOverviewPanelState extends State<NetworkOverviewPanel> {
     );
   }
 
+  Widget statusCard(
+    NetworkOverview? v,
+    NetworkDevice? core,
+    NetworkDevice? local,
+    bool known,
+  ) => Container(
+    key: const ValueKey("network-status-card"),
+    padding: EdgeInsets.fromLTRB(
+      14,
+      widget.compact ? 10 : 13,
+      14,
+      widget.compact ? 10 : 13,
+    ),
+    decoration: BoxDecoration(
+      color: _ink,
+      borderRadius: BorderRadius.circular(18),
+    ),
+    child: Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        Row(
+          children: [
+            Expanded(
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  const Text(
+                    'NETWORK STATUS',
+                    style: TextStyle(
+                      color: Color(0xffa3a59e),
+                      fontSize: 10,
+                      fontWeight: FontWeight.w700,
+                      letterSpacing: 1.4,
+                    ),
+                  ),
+                  const SizedBox(height: 7),
+                  Text.rich(
+                    TextSpan(
+                      children: [
+                        TextSpan(
+                          text: known ? '${v!.online}' : '—',
+                          style: const TextStyle(
+                            fontSize: 36,
+                            color: Colors.white,
+                            fontWeight: FontWeight.w600,
+                            letterSpacing: -1.5,
+                          ),
+                        ),
+                        if (known)
+                          TextSpan(
+                            text: ' / ${v!.devices.length}',
+                            style: const TextStyle(
+                              fontSize: 21,
+                              color: Color(0xffa3a59e),
+                              fontWeight: FontWeight.w400,
+                            ),
+                          ),
+                      ],
+                    ),
+                  ),
+                  Text(
+                    !known
+                        ? 'Status unavailable'
+                        : core == null
+                        ? 'Recovering'
+                        : v!.online == v.devices.length
+                        ? 'All connected'
+                        : 'Partial connection',
+                    style: const TextStyle(
+                      color: Color(0xffbfc1ba),
+                      fontSize: 12,
+                    ),
+                  ),
+                ],
+              ),
+            ),
+            const SizedBox(width: 8),
+            SizedBox(
+              width: widget.compact ? 92 : 112,
+              height: widget.compact ? 75 : 92,
+              child: _NetworkTriangleMotion(
+                active: core != null,
+                localCore: core != null && core.id == v!.localId,
+                localOnline: known && local?.presence == NetworkPresence.online,
+              ),
+            ),
+          ],
+        ),
+      ],
+    ),
+  );
+
   @override
   Widget build(BuildContext context) {
     final v = view, core = v?.core;
@@ -358,148 +516,30 @@ class _NetworkOverviewPanelState extends State<NetworkOverviewPanel> {
           child: Column(
             crossAxisAlignment: CrossAxisAlignment.stretch,
             children: [
-              SizedBox(height: widget.compact ? 3 : 12),
-              Container(
-                padding: EdgeInsets.fromLTRB(
-                  14,
-                  widget.compact ? 10 : 13,
-                  14,
-                  widget.compact ? 10 : 13,
-                ),
-                decoration: BoxDecoration(
-                  color: _ink,
-                  borderRadius: BorderRadius.circular(18),
-                ),
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    Row(
-                      children: [
-                        Expanded(
-                          child: Column(
-                            crossAxisAlignment: CrossAxisAlignment.start,
-                            children: [
-                              const Text(
-                                'NETWORK STATUS',
-                                style: TextStyle(
-                                  color: Color(0xffa3a59e),
-                                  fontSize: 10,
-                                  fontWeight: FontWeight.w700,
-                                  letterSpacing: 1.4,
-                                ),
-                              ),
-                              const SizedBox(height: 7),
-                              Text.rich(
-                                TextSpan(
-                                  children: [
-                                    TextSpan(
-                                      text: known ? '${v!.online}' : '—',
-                                      style: const TextStyle(
-                                        fontSize: 36,
-                                        color: Colors.white,
-                                        fontWeight: FontWeight.w600,
-                                        letterSpacing: -1.5,
-                                      ),
-                                    ),
-                                    if (known)
-                                      TextSpan(
-                                        text: ' / ${v!.devices.length}',
-                                        style: const TextStyle(
-                                          fontSize: 21,
-                                          color: Color(0xffa3a59e),
-                                          fontWeight: FontWeight.w400,
-                                        ),
-                                      ),
-                                  ],
-                                ),
-                              ),
-                              Text(
-                                !known
-                                    ? 'Status unavailable'
-                                    : core == null
-                                    ? 'Recovering'
-                                    : v!.online == v.devices.length
-                                    ? 'All connected'
-                                    : 'Partial connection',
-                                style: const TextStyle(
-                                  color: Color(0xffbfc1ba),
-                                  fontSize: 12,
-                                ),
-                              ),
-                            ],
-                          ),
-                        ),
-                        const SizedBox(width: 8),
-                        SizedBox(
-                          width: widget.compact ? 92 : 112,
-                          height: widget.compact ? 75 : 92,
-                          child: _NetworkTriangleMotion(
-                            active: core != null,
-                            localCore: core != null && core.id == v!.localId,
-                            localOnline:
-                                known &&
-                                local?.presence == NetworkPresence.online,
-                          ),
-                        ),
-                      ],
-                    ),
-                    const SizedBox(height: 10),
-                    const Divider(height: 1, color: Color(0xff393b36)),
-                    const SizedBox(height: 10),
-                    Row(
-                      children: [
-                        Container(
-                          width: 6,
-                          height: 6,
-                          decoration: BoxDecoration(
-                            shape: BoxShape.circle,
-                            color: core != null
-                                ? _red
-                                : const Color(0xff777a72),
-                          ),
-                        ),
-                        const SizedBox(width: 7),
-                        const Text(
-                          'Core',
-                          style: TextStyle(
-                            fontSize: 11,
-                            color: Color(0xffbfc1ba),
-                          ),
-                        ),
-                        const Spacer(),
-                        Flexible(
-                          flex: 4,
-                          child: Text(
-                            core?.name ??
-                                (known ? 'Awaiting election' : 'Not verified'),
-                            maxLines: 1,
-                            overflow: TextOverflow.ellipsis,
-                            style: const TextStyle(
-                              fontSize: 12,
-                              color: Colors.white,
-                              fontWeight: FontWeight.w600,
-                            ),
-                          ),
-                        ),
-                        if (core != null && core.id == v!.localId)
-                          const Padding(
-                            padding: EdgeInsets.only(left: 6),
-                            child: Text(
-                              '· This device',
-                              style: TextStyle(
-                                color: Color(0xffbfc1ba),
-                                fontSize: 10,
-                              ),
-                            ),
-                          ),
-                      ],
-                    ),
-                  ],
-                ),
+              SizedBox(
+                height: widget.spaciousMac ? 12 : (widget.compact ? 3 : 12),
               ),
+              if (widget.onBack != null)
+                _RevealBackStatus(
+                  onBack: widget.onBack!,
+                  child: statusCard(v, core, local, known),
+                )
+              else
+                statusCard(v, core, local, known),
               SizedBox(height: widget.compact ? 12 : 20),
-              label('THIS DEVICE'),
-              SizedBox(height: widget.compact ? 5 : 8),
+              if (widget.spaciousMac)
+                SizedBox(
+                  height: 22,
+                  child: Align(
+                    alignment: Alignment.centerLeft,
+                    child: label('THIS DEVICE'),
+                  ),
+                )
+              else
+                label('THIS DEVICE'),
+              SizedBox(
+                height: widget.spaciousMac ? 8 : (widget.compact ? 5 : 8),
+              ),
               if (local != null)
                 card([device(local)])
               else
@@ -507,23 +547,30 @@ class _NetworkOverviewPanelState extends State<NetworkOverviewPanel> {
                   'No verified device snapshot',
                   style: TextStyle(color: _muted, fontSize: 13),
                 ),
-              SizedBox(height: widget.compact ? 10 : 18),
-              Row(
-                children: [
-                  label('OTHER DEVICES'),
-                  const Spacer(),
-                  if (v != null)
-                    Text(
-                      '${others.length}'.padLeft(2, '0'),
-                      style: const TextStyle(
-                        color: _muted,
-                        fontSize: 11,
-                        fontWeight: FontWeight.w600,
-                      ),
-                    ),
-                ],
+              SizedBox(
+                height: widget.spaciousMac ? 12 : (widget.compact ? 10 : 18),
               ),
-              SizedBox(height: widget.compact ? 5 : 8),
+              SizedBox(
+                height: widget.spaciousMac ? 22 : null,
+                child: Row(
+                  children: [
+                    label('OTHER DEVICES'),
+                    const Spacer(),
+                    if (v != null)
+                      Text(
+                        '${others.length}'.padLeft(2, '0'),
+                        style: const TextStyle(
+                          color: _muted,
+                          fontSize: 11,
+                          fontWeight: FontWeight.w600,
+                        ),
+                      ),
+                  ],
+                ),
+              ),
+              SizedBox(
+                height: widget.spaciousMac ? 8 : (widget.compact ? 5 : 8),
+              ),
             ],
           ),
         ),
@@ -532,6 +579,120 @@ class _NetworkOverviewPanelState extends State<NetworkOverviewPanel> {
       ],
     );
   }
+}
+
+// The hover hit region stays in place while the status card translates.
+class _RevealBackStatus extends StatefulWidget {
+  const _RevealBackStatus({required this.onBack, required this.child});
+  final VoidCallback onBack;
+  final Widget child;
+  @override
+  State<_RevealBackStatus> createState() => _RevealBackStatusState();
+}
+
+class _RevealBackStatusState extends State<_RevealBackStatus> {
+  static const double buttonWidth = 44, gap = 14;
+  bool hovered = false, keyboardFocused = false, tapped = false;
+  bool get revealed => hovered || keyboardFocused || tapped;
+  void updateHover(double x, double width) {
+    final next = x <= width / 3 + (revealed ? buttonWidth + gap : 0);
+    if (hovered != next || tapped)
+      setState(() {
+        hovered = next;
+        tapped = false;
+      });
+  }
+
+  @override
+  Widget build(BuildContext context) => LayoutBuilder(
+    builder: (context, constraints) {
+      final width = constraints.maxWidth;
+      final duration = MediaQuery.disableAnimationsOf(context)
+          ? Duration.zero
+          : const Duration(milliseconds: 200);
+      return Focus(
+        onFocusChange: (value) {
+          if (keyboardFocused != value) setState(() => keyboardFocused = value);
+        },
+        onKeyEvent: (node, event) {
+          if (event is KeyDownEvent &&
+              (event.logicalKey == LogicalKeyboardKey.escape ||
+                  event.logicalKey == LogicalKeyboardKey.enter)) {
+            widget.onBack();
+            return KeyEventResult.handled;
+          }
+          return KeyEventResult.ignored;
+        },
+        child: MouseRegion(
+          key: const ValueKey('network-status-hover-region'),
+          onEnter: (event) => updateHover(event.localPosition.dx, width),
+          onHover: (event) => updateHover(event.localPosition.dx, width),
+          onExit: (_) {
+            if (hovered || tapped)
+              setState(() {
+                hovered = false;
+                tapped = false;
+              });
+          },
+          child: ClipRect(
+            child: Stack(
+              clipBehavior: Clip.hardEdge,
+              children: [
+                Positioned(
+                  left: 0,
+                  top: 0,
+                  bottom: 0,
+                  width: buttonWidth,
+                  child: IgnorePointer(
+                    ignoring: !revealed,
+                    child: ExcludeFocus(
+                      excluding: !revealed,
+                      child: ExcludeSemantics(
+                        excluding: !revealed,
+                        child: Material(
+                          color: const Color(0xffe5e5df),
+                          borderRadius: BorderRadius.circular(14),
+                          child: InkWell(
+                            key: const ValueKey('network-back-reveal'),
+                            borderRadius: BorderRadius.circular(14),
+                            onTap: widget.onBack,
+                            child: Semantics(
+                              label: '返回',
+                              child: const Center(
+                                child: Icon(
+                                  Icons.chevron_left_rounded,
+                                  size: 25,
+                                  color: Color(0xff252621),
+                                ),
+                              ),
+                            ),
+                          ),
+                        ),
+                      ),
+                    ),
+                  ),
+                ),
+                AnimatedSlide(
+                  offset: Offset(revealed ? (buttonWidth + gap) / width : 0, 0),
+                  duration: duration,
+                  curve: Curves.easeInOutCubic,
+                  child: GestureDetector(
+                    behavior: HitTestBehavior.opaque,
+                    onTapUp: (details) {
+                      if (!revealed && details.localPosition.dx <= width / 3) {
+                        setState(() => tapped = true);
+                      }
+                    },
+                    child: widget.child,
+                  ),
+                ),
+              ],
+            ),
+          ),
+        ),
+      );
+    },
+  );
 }
 
 // Preserve the original nine-dot geometry. The top corner is always the

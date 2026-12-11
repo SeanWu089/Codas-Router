@@ -111,7 +111,8 @@ test('local-router desktop profile dispatches only with backend readiness, conse
   await writeFile(marker,'fixture\n');
   const connectedDeadline=Date.now()+15000;while(!candidate.status().coreRunning&&Date.now()<connectedDeadline)await sleep(100);
   assert.equal(candidate.status().coreEpoch,3);assert.equal(candidate.status().transportConnected,true);assert.equal(await call(),401);assert.equal(seen,1);
-  onState('disconnected');assert.equal(candidate.status().coreRunning,false);assert.equal(candidate.status().transportConnected,false);assert.ok([503,'closed'].includes(await call()));assert.equal(seen,1);
+  const view=await candidate.readNetworkView();assert.equal(view.coreId,b);assert.equal(view.localId,b);assert.equal(view.epoch,3);assert.ok(view.devices.some(n=>n.id===b&&n.presence==='online'));
+  onState('disconnected');assert.equal(await candidate.readNetworkView(),null);assert.equal(candidate.status().coreRunning,false);assert.equal(candidate.status().transportConnected,false);assert.ok([503,'closed'].includes(await call()));assert.equal(seen,1);
   onState('connected');const reconnectDeadline=Date.now()+15000;while(!candidate.status().coreRunning&&Date.now()<reconnectDeadline)await sleep(100);assert.equal(candidate.status().coreEpoch,3);
   consent=false;assert.equal(transportActive(),false);assert.equal(candidate.status().coreRunning,false);await Promise.all([candidate.stop(),candidate.stop()]);assert.equal(transportStops,1);candidate=null;
 });

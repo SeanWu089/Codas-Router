@@ -30,8 +30,14 @@ export function createDceNodeSupervisor({identity,client,replica,floor,localCons
       // already recorded ACK needs no additional network mutation. The
       // subsequent status read still checks current authority/revision.
       const acknowledged=s.pending?.acknowledged??s.acknowledged;
-      if(!acknowledged?.includes(identity.nodeId)&&await request('ack',{...data.coords,durable:true})!==true)return blocked('ack-refused');
-      s=await readStatus();
+      const alreadyAcknowledged=acknowledged?.includes(identity.nodeId)===true;
+      if(!alreadyAcknowledged&&await request('ack',{...data.coords,durable:true})!==true)return blocked('ack-refused');
+      // The stable Core has not mutated authority, and the next verify-state
+      // atomically checks the exact revision, epoch, eligibility and live
+      // fencing claim at the Witness. Avoid a redundant status round trip
+      // (and disk/ACL floor read) only on that path. Contention, pending
+      // revisions, and fresh ACKs retain the existing status refresh.
+      if(!alreadyAcknowledged||s.pending||!matches(s,claim))s=await readStatus();
       if(s.pending){
         if(s.pending.revision!==data.coords.revision||s.pending.digest!==data.coords.digest)return blocked('revision-changed');
         if(!ready())return blocked('local-not-ready');

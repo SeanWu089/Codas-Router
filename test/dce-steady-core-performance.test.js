@@ -1,0 +1,44 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import {createHash,randomBytes} from 'node:crypto';
+import {newNetworkIdentity,newNodeId} from '../src/network-identity.js';
+import {createDceElectionState,applyDceElectionAction} from '../src/dce-election.js';
+import {dceLedgerManifest} from '../src/dce-membership-ledger.js';
+import {createDceNodeSupervisor} from '../src/dce-node-supervisor.js';
+
+function fixture(){
+  const net=newNetworkIdentity(),id=net.coreNodeId,other=newNodeId();
+  const identity={networkId:net.networkId,ownerId:net.ownerId,nodeId:id};
+  const ledger={version:2,networkId:net.networkId,ownerId:net.ownerId,revision:1,nodes:[id,other].map((nodeId,i)=>({nodeId,label:'Fixture '+i,platform:i?'win32':'darwin',credentialHash:randomBytes(32).toString('base64url'),coreAllowed:true,revoked:false}))};
+  let state=createDceElectionState({ledger,domain:'https://fixture.example.test'}),now=1000000,claim,afterLoad,observations=0;
+  const calls=[],hash=v=>createHash('sha256').update(v).digest('hex');
+  function request(actor,action,payload={},extra={}){
+    const token=randomBytes(32).toString('hex');
+    const r=applyDceElectionAction({state,actor,action,payload,now,newToken:token,newTokenHash:hash(token),presentedTokenHash:payload.claim?hash(payload.claim.fencingToken):undefined,...extra});
+    state=r.state;if(actor===id&&['acquire','renew'].includes(action)&&r.result)claim=r.result;return r.result;
+  }
+  const supervisor=createDceNodeSupervisor({identity,clock:()=>now,localConsent:()=>true,runtimeReady:()=>true,
+    client:{nodeId:id,async request(action,payload){calls.push(action);return request(id,action,payload);}},
+    floor:{async observe(){observations++;}},replica:{async load(){afterLoad?.();return ledger;},async accept(){throw Error('unexpected replica update');}}});
+  return {supervisor,calls,get observations(){return observations;},advance(ms){now+=ms;},race(fn){afterLoad=fn;},beginRevision(){const manifest=dceLedgerManifest(ledger);assert.equal(request(id,'begin-revision',{networkId:identity.networkId,ownerId:identity.ownerId,revision:1,digest:manifest.digest,claim},{approvedManifest:dceLedgerManifest({...ledger,revision:2})}),true);},replaceCore(){now+=31000;const m=dceLedgerManifest(ledger);const coords={networkId:identity.networkId,ownerId:identity.ownerId,revision:m.revision,digest:m.digest};assert.equal(request(other,'ack',{...coords,durable:true}),true);assert.equal(request(other,'acquire',{...coords,observedEpoch:state.authority.epoch}).ownerId,other);}};
+}
+
+test('steady Core removes one status round trip and observation while keeping fresh request admission and renewal',async()=>{
+  const f=fixture();assert.equal((await f.supervisor.step()).role,'core');
+  const before=f.observations;f.calls.length=0;
+  assert.equal((await f.supervisor.step()).role,'core');
+  assert.deepEqual(f.calls,['status','verify-state']);assert.equal(f.observations-before,1);
+  f.calls.length=0;assert.equal(await f.supervisor.authorizeRequest(),true);assert.deepEqual(f.calls,['status','verify-state']);
+  f.advance(19000);f.calls.length=0;assert.equal((await f.supervisor.step()).role,'core');assert.deepEqual(f.calls,['status','verify-state','renew']);
+});
+
+test('a membership barrier appearing after the first status still refuses the stable Core',async()=>{
+  const f=fixture();assert.equal((await f.supervisor.step()).role,'core');f.calls.length=0;
+  f.race(()=>f.beginRevision());assert.equal((await f.supervisor.step()).mayServe,false);
+  assert.deepEqual(f.calls,['status','verify-state']);assert.equal(await f.supervisor.authorizeRequest(),false);
+});
+
+test('a replacement Core appearing during replica load cannot authorize the previous Core',async()=>{
+  const f=fixture();assert.equal((await f.supervisor.step()).role,'core');f.calls.length=0;
+  f.race(()=>f.replaceCore());assert.equal((await f.supervisor.step()).mayServe,false);assert.equal(await f.supervisor.authorizeRequest(),false);
+});

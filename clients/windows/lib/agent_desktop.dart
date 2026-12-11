@@ -108,7 +108,7 @@ class LiveNetworkDirectory extends ChangeNotifier {
 
 class AgentModel extends ChangeNotifier {
   AgentModel({bool loadLocalProfile = true}) {
-    if (loadLocalProfile) unawaited(_loadProfile());
+    if (loadLocalProfile) unawaited(_initialize());
   }
 
   String phase = 'off';
@@ -131,16 +131,71 @@ class AgentModel extends ChangeNotifier {
     _candidateExpiry = null;
     electedRole = null;
   }
-  CoreDisplayDevice? get coreDevice => connected ? _coreDevice : null;
+
+  CoreDisplayDevice? get coreDevice {
+    if (!connected) return null;
+    if (electedRole != null) {
+      final core = networkView?.core;
+      return core == null
+          ? null
+          : CoreDisplayDevice(core.name, core.platform, core.formFactor);
+    }
+    return _coreDevice;
+  }
+
   Process? _worker;
   int _generation = 0;
   bool _starting = false;
+  bool _runtimeUnconfirmed = false;
+  Timer? _reattachTimer;
+  int _reattachAttempts = 0;
 
-  bool get enabled => _starting || _worker != null;
+  bool get enabled => _starting || _worker != null || _runtimeUnconfirmed;
   bool get connected => phase == 'connected' && enabled;
 
   void changed() {
     if (!disposed) notifyListeners();
+  }
+
+  Future<void> _initialize() async {
+    await _loadProfile();
+    if (!Platform.isWindows || disposed || enabled) return;
+    await _attachRuntime();
+  }
+
+  Future<void> _attachRuntime() async {
+    if (!Platform.isWindows || disposed || _starting || _worker != null) return;
+    final runtime = '${File(Platform.resolvedExecutable).parent.path}\\runtime';
+    final node = '$runtime\\node.exe';
+    final bridge = '$runtime\\desktop-runtime-bridge.mjs';
+    if (!await File(node).exists() || !await File(bridge).exists()) return;
+    if (disposed || _starting || _worker != null || phase == 'stopping') return;
+    final generation = ++_generation;
+    _starting = true;
+    phase = 'connecting';
+    changed();
+    try {
+      final worker = await Process.start(
+        node,
+        [bridge, 'attach'],
+        workingDirectory: runtime,
+        runInShell: false,
+      );
+      if (disposed || generation != _generation) {
+        worker.kill();
+        return;
+      }
+      _bindWorker(worker, generation);
+    } catch (_) {
+      if (generation == _generation && !disposed) {
+        _starting = false;
+        _runtimeUnconfirmed = true;
+        phase = 'stop_failed';
+        error = 'RUNTIME_HOST_UNAVAILABLE';
+        changed();
+        _scheduleReattach();
+      }
+    }
   }
 
   Future<void> _loadProfile() async {
@@ -195,7 +250,7 @@ class AgentModel extends ChangeNotifier {
       final app = File(Platform.resolvedExecutable).parent.path;
       final runtime = '$app\\runtime';
       final node = '$runtime\\node.exe';
-      final script = '$runtime\\desktop-worker.mjs';
+      final script = '$runtime\\desktop-runtime-bridge.mjs';
       if (!await File(node).exists() || !await File(script).exists()) {
         throw StateError('RUNTIME_UNAVAILABLE');
       }
@@ -208,7 +263,7 @@ class AgentModel extends ChangeNotifier {
       changed();
       final worker = await Process.start(
         node,
-        ['--use-env-proxy', script],
+        ['--use-env-proxy', script, 'start'],
         workingDirectory: runtime,
         environment: proxy.environment,
         runInShell: false,
@@ -218,43 +273,7 @@ class AgentModel extends ChangeNotifier {
         worker.kill();
         return;
       }
-      _worker = worker;
-      _starting = false;
-      worker.stdout
-          .transform(utf8.decoder)
-          .transform(const LineSplitter())
-          .listen(
-            (line) {
-              if (generation == _generation && !disposed) {
-                try {
-                  final data = jsonDecode(line);
-                  if (data is Map<String, dynamic>) receive(data);
-                } catch (_) {}
-              }
-            },
-            onError: (Object _) {
-              if (generation == _generation) {
-                error = 'RUNTIME_CHANNEL_FAILED';
-                unawaited(stop());
-              }
-            },
-          );
-      // Consume diagnostics without copying potentially sensitive backend logs.
-      worker.stderr.listen((_) {}, onError: (Object _) {});
-      unawaited(
-        worker.exitCode.then((code) {
-          if (generation == _generation && _worker == worker) {
-            _worker = null;
-            _starting = false;
-            approval = null;
-            _coreDevice = null;
-            _clearCandidate();
-            phase = 'off';
-            if (code != 0 && error.isEmpty) error = 'RUNTIME_STOPPED';
-            changed();
-          }
-        }),
-      );
+      _bindWorker(worker, generation);
       _send({
         'type': 'start',
         'endpoint': origin,
@@ -276,11 +295,80 @@ class AgentModel extends ChangeNotifier {
     }
   }
 
+  void _scheduleReattach() {
+    if (!Platform.isWindows || disposed || _reattachAttempts >= 3) return;
+    _reattachTimer?.cancel();
+    _reattachAttempts++;
+    _reattachTimer = Timer(const Duration(seconds: 2), () {
+      if (!disposed && _runtimeUnconfirmed && phase != 'stopping') {
+        unawaited(_attachRuntime());
+      }
+    });
+  }
+
+  void _bindWorker(Process worker, int generation) {
+    _worker = worker;
+    _starting = false;
+    worker.stdout
+        .transform(utf8.decoder)
+        .transform(const LineSplitter())
+        .listen(
+          (line) {
+            if (generation == _generation && !disposed) {
+              try {
+                final data = jsonDecode(line);
+                if (data is Map<String, dynamic>) receive(data);
+              } catch (_) {}
+            }
+          },
+          onError: (Object _) {
+            if (generation == _generation) {
+              error = 'RUNTIME_CHANNEL_FAILED';
+              worker.kill(); // Only the renderer bridge, never the host.
+            }
+          },
+        );
+    // Consume diagnostics without copying potentially sensitive backend logs.
+    worker.stderr.listen((_) {}, onError: (Object _) {});
+    unawaited(
+      worker.exitCode.then((code) {
+        if (generation == _generation && _worker == worker) {
+          _worker = null;
+          _starting = false;
+          approval = null;
+          _coreDevice = null;
+          _clearCandidate();
+          _networkViewExpiry?.cancel();
+          networkView = networkView?.stale();
+          _runtimeUnconfirmed = code != 0;
+          phase = code != 0 ? 'stop_failed' : 'off';
+          if (code != 0 && error.isEmpty) {
+            error = 'RUNTIME_HOST_CHANNEL_LOST';
+          }
+          changed();
+          if (_runtimeUnconfirmed) _scheduleReattach();
+        }
+      }),
+    );
+  }
+
   void receive(Map<String, dynamic> message) {
     switch (message['type']) {
+      case 'runtimeAttached':
+        _runtimeUnconfirmed = false;
+        _reattachAttempts = 0;
+        _reattachTimer?.cancel();
+        if (error == 'RUNTIME_HOST_CHANNEL_LOST' ||
+            error == 'RUNTIME_HOST_UNAVAILABLE') {
+          error = '';
+        }
+        if (message['stopping'] == true) phase = 'stopping';
+        break;
       case 'coreCandidate':
         final value = message['value'];
-        if (!enabled || phase == 'off' || phase == 'stopping' ||
+        if (!enabled ||
+            phase == 'off' ||
+            phase == 'stopping' ||
             phase == 'stop_failed') {
           break;
         }
@@ -289,17 +377,29 @@ class AgentModel extends ChangeNotifier {
           networkView = null;
         }
         _candidateExpiry?.cancel();
-        if (value is Map && value['mode'] == 'dce' &&
+        if (value is Map &&
+            value['mode'] == 'dce' &&
             value['candidateRunning'] == true) {
           electedRole =
               value['coreRunning'] == true &&
                   value['coreRole'] == 'core' &&
                   value['executionEnabled'] == true &&
-                  value['coreEpoch'] is int && (value['coreEpoch'] as int) > 0
+                  value['coreEpoch'] is int &&
+                  (value['coreEpoch'] as int) > 0
               ? 'core'
+              : value['transportConnected'] == true &&
+                    ['candidate', 'follower'].contains(value['coreRole'])
+              ? 'non-core'
               : 'recovering';
+          if (value['transport'] == 'WSS') {
+            phase = value['transportConnected'] == true
+                ? 'connected'
+                : 'reconnecting';
+          }
           _candidateExpiry = Timer(const Duration(seconds: 4), () {
             electedRole = 'recovering';
+            phase = 'reconnecting';
+            networkView = networkView?.stale();
             changed();
           });
         } else {
@@ -307,7 +407,8 @@ class AgentModel extends ChangeNotifier {
         }
         break;
       case 'networkView':
-        if (electedRole != null) break;
+        if (electedRole != null && message['source'] != 'dce') break;
+        if (message['source'] == 'dce' && electedRole == null) break;
         _networkViewExpiry?.cancel();
         final next = NetworkOverview.parse(message['value']);
         if (next != null &&
@@ -405,7 +506,7 @@ class AgentModel extends ChangeNotifier {
       _worker?.stdin.writeln(jsonEncode(value));
     } catch (_) {
       error = 'RUNTIME_CHANNEL_FAILED';
-      unawaited(stop());
+      _worker?.kill(); // Broken bridge must not stop the backend.
     }
   }
 
@@ -420,56 +521,65 @@ class AgentModel extends ChangeNotifier {
   Future<void> stop() async {
     if (!enabled) return;
     ++_generation;
+    _reattachTimer?.cancel();
     _starting = false;
     final worker = _worker;
+    _worker = null;
+    _runtimeUnconfirmed = true;
     phase = 'stopping';
     _clearCandidate();
     _coreDevice = null;
     approval = null;
     changed();
-    if (worker != null) {
-      try {
-        worker.stdin.writeln(jsonEncode({'type': 'stop'}));
-        await worker.stdin.flush().timeout(const Duration(seconds: 1));
-        await worker.stdin.close().timeout(const Duration(seconds: 1));
-      } catch (_) {}
-      try {
-        await worker.exitCode.timeout(const Duration(seconds: 3));
-      } catch (_) {
-        worker.kill();
+    try {
+      // Preserve ordering with an in-flight start on the same bridge.
+      // If the bridge was already lost, authenticate a stop-only client.
+      var verified = false;
+      if (worker != null) {
         try {
-          await worker.exitCode.timeout(const Duration(seconds: 3));
-        } catch (_) {
-          // Retain the owned process handle and do not assert that it stopped.
-          error = 'STOP_NOT_VERIFIED';
-          phase = 'stop_failed';
-          changed();
-          return;
-        }
+          worker.stdin.writeln(jsonEncode({'type': 'stop'}));
+          await worker.stdin.flush().timeout(const Duration(seconds: 1));
+          verified =
+              await worker.exitCode.timeout(const Duration(seconds: 20)) == 0;
+        } catch (_) {}
       }
+      if (!verified) {
+        if (!Platform.isWindows) throw StateError('WINDOWS_REQUIRED');
+        final runtime =
+            '${File(Platform.resolvedExecutable).parent.path}\\runtime';
+        final result = await Process.run(
+          '$runtime\\node.exe',
+          ['$runtime\\desktop-runtime-bridge.mjs', 'stop'],
+          workingDirectory: runtime,
+          runInShell: false,
+        ).timeout(const Duration(seconds: 25));
+        if (result.exitCode != 0) throw StateError('STOP_NOT_VERIFIED');
+      }
+      _runtimeUnconfirmed = false;
+      phase = 'off';
+      error = '';
+    } catch (_) {
+      _runtimeUnconfirmed = true;
+      phase = 'stop_failed';
+      error = 'STOP_NOT_VERIFIED';
     }
-    _worker = null;
-    phase = 'off';
     changed();
   }
 
   @override
   void dispose() {
     disposed = true;
+    _reattachTimer?.cancel();
     _clearCandidate();
     _networkViewExpiry?.cancel();
     ++_generation;
     final worker = _worker;
     _worker = null;
     if (worker != null) {
-      try {
-        worker.stdin.writeln('{"type":"stop"}');
-      } catch (_) {}
       unawaited(
         worker.stdin.close().then<void>((_) {}).catchError((Object _) {}),
       );
-      // Stop only the child process launched by this application.
-      worker.kill();
+      // UI disposal detaches in both Standard and Debug.
     }
     super.dispose();
   }
@@ -527,6 +637,12 @@ class AgentDesktop extends StatelessWidget {
         bodyColor: shared.ink,
         displayColor: shared.ink,
       ),
+      filledButtonTheme: FilledButtonThemeData(
+        style: FilledButton.styleFrom(
+          backgroundColor: art.codasInk,
+          foregroundColor: Colors.white,
+        ),
+      ),
       splashFactory: NoSplash.splashFactory,
     ),
     home:
@@ -567,6 +683,47 @@ class _AgentPageState extends State<AgentPage>
   late final AgentModel model;
   LiveNetworkDirectory? _directory;
   final List<String> _deviceOrder = [];
+  bool _orderLoaded = false;
+  File? get _orderFile {
+    if (!Platform.isWindows || widget.model != null) return null;
+    final base = Platform.environment['LOCALAPPDATA'];
+    return base == null
+        ? null
+        : File('$base\\CodasWindowsAgent\\presentation-order.json');
+  }
+
+  Future<void> _loadUIOrder() async {
+    final file = _orderFile;
+    if (file == null) return;
+    try {
+      final value = jsonDecode(await file.readAsString());
+      if (mounted &&
+          !_orderLoaded &&
+          value is List &&
+          value.length <= 64 &&
+          value.every((e) => e is String && e.length <= 128)) {
+        setState(
+          () => _deviceOrder
+            ..clear()
+            ..addAll(value.cast<String>().toSet()),
+        );
+      }
+    } catch (_) {
+    } finally {
+      _orderLoaded = true;
+    }
+  }
+
+  Future<void> _saveUIOrder() async {
+    _orderLoaded = true;
+    final file = _orderFile;
+    if (file == null) return;
+    try {
+      await file.parent.create(recursive: true);
+      await file.writeAsString(jsonEncode(_deviceOrder), flush: true);
+    } catch (_) {}
+  }
+
   late final AnimationController motion;
   final endpoint = TextEditingController();
   final root = TextEditingController();
@@ -710,6 +867,7 @@ class _AgentPageState extends State<AgentPage>
       });
     }
     _ensureDirectory();
+    unawaited(_loadUIOrder());
     model.addListener(update);
     update();
     if (Platform.isWindows && widget.model == null) {
@@ -721,11 +879,13 @@ class _AgentPageState extends State<AgentPage>
     if (_directory != null || !Platform.isWindows || widget.model != null) {
       return;
     }
-    _directory = LiveNetworkDirectory(
-      model, () => _candidateRole != null || model.electedRole != null,
-    )
-      ..addListener(_directoryChanged)
-      ..start();
+    _directory =
+        LiveNetworkDirectory(
+            model,
+            () => _candidateRole != null || model.electedRole != null,
+          )
+          ..addListener(_directoryChanged)
+          ..start();
   }
 
   void _directoryChanged() {
@@ -892,6 +1052,7 @@ class _AgentPageState extends State<AgentPage>
 
   String get title => switch (model.phase) {
     _ when model.enabled && model.electedRole == 'core' => 'Core',
+    _ when model.enabled && model.electedRole == 'non-core' => 'Non-Core',
     'connected' when model.connected => '已连接',
     'connecting' => '正在连接',
     'reconnecting' => '正在重连',
@@ -919,6 +1080,8 @@ class _AgentPageState extends State<AgentPage>
     'WORKSPACE_REQUIRED' ||
     'WORKSPACE_SCOPE_REQUIRED' => '请选择现有用户项目目录或明确授权的本地固定磁盘目录。',
     'RUNTIME_UNAVAILABLE' => '运行组件缺失或无法启动。请检查正常安装状态；不会自动恢复组件。',
+    'RUNTIME_HOST_CHANNEL_LOST' => '本地界面连接中断，正在尝试恢复；节点可能仍在运行。',
+    'RUNTIME_HOST_UNAVAILABLE' => '无法确认本地运行时状态，请重新连接。',
     'STOP_NOT_VERIFIED' => '尚未确认访问组件退出，请再次关闭或退出应用。',
     'DCE_PROFILE_UNVERIFIED' => 'DCE 配置未通过验证，未切换到旧连接方式。',
     'DCE_LOCAL_CONSENT_REQUIRED' => 'DCE 需要已配对设备的本地访问授权。',
@@ -1353,22 +1516,24 @@ class _AgentPageState extends State<AgentPage>
         Icons.hub_outlined,
         model.paired ? '已配对 · 工作目录' : '尚未配对',
       ),
-      setting(
-        AgentPanelPage.diagnostics,
-        '连接诊断',
-        Icons.monitor_heart_outlined,
-        model.error.isNotEmpty ? '存在连接异常' : '查看连接状态',
-      ),
-      setting(
-        AgentPanelPage.authorization,
-        '会话授权',
-        Icons.fact_check_outlined,
-        model.approval != null
-            ? '有请求待确认'
-            : model.enabled
-            ? '本次访问已授权'
-            : '未开启访问',
-      ),
+      if (model.error.isNotEmpty)
+        setting(
+          AgentPanelPage.diagnostics,
+          '连接诊断',
+          Icons.monitor_heart_outlined,
+          model.error.isNotEmpty ? '存在连接异常' : '查看连接状态',
+        ),
+      if (model.enabled || model.approval != null)
+        setting(
+          AgentPanelPage.authorization,
+          '会话授权',
+          Icons.fact_check_outlined,
+          model.approval != null
+              ? '有请求待确认'
+              : model.enabled
+              ? '本次访问已授权'
+              : '未开启访问',
+        ),
     ]),
     const SizedBox(height: 22),
     section('应用', [
@@ -1559,7 +1724,7 @@ class _AgentPageState extends State<AgentPage>
     const SizedBox(height: 20),
     section('应用信息', [
       info('平台', 'Windows'),
-      info('版本', '0.2.0-rc.9 Debug'),
+      info('版本', kDebugMode ? 'DCE Debug' : 'DCE Standard'),
       info('运行方式', '托盘面板'),
     ]),
     const SizedBox(height: 18),
@@ -1579,7 +1744,7 @@ class _AgentPageState extends State<AgentPage>
             child: Column(
               crossAxisAlignment: CrossAxisAlignment.stretch,
               children: [
-                header(),
+                if (page != AgentPanelPage.network) header(),
                 Expanded(
                   child: switch (page) {
                     AgentPanelPage.home => homeBody(),
@@ -1589,7 +1754,10 @@ class _AgentPageState extends State<AgentPage>
                           : _directory?.snapshot ?? model.networkView,
                       compact: true,
                       showPlatform: false,
+                      spaciousMac: true,
+                      onBack: back,
                       order: _deviceOrder,
+                      onOrderChanged: () => unawaited(_saveUIOrder()),
                     ),
                     AgentPanelPage.settings => settingsBody(),
                     AgentPanelPage.config => configBody(),

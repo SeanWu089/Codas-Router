@@ -8,14 +8,14 @@ import os from 'node:os';
 import { startManagedBackend, BACKEND_URL, BACKEND_PORT } from './managed-backend.mjs';
 import { AgentConfigStore } from './core/src/agent-config.js';
 import { enrollAgent, runAgent } from './core/src/agent.js';
-import { validateOrigin, pinnedConfigStore, probeCoordinator, classifyJob, canApprove, authorizeSessionTool, validateWindowsRootScope, parseWorkspaceRoots, desktopCandidateMode } from './desktop-policy.mjs';
+import { validateOrigin, pinnedConfigStore, probeCoordinator, classifyJob, canApprove, authorizeSessionTool, validateWindowsRootScope, parseWorkspaceRoots, desktopCandidateMode, isDceLocalMetadata } from './desktop-policy.mjs';
 
 const send = (value) => { if (!process.stdout.destroyed) process.stdout.write(JSON.stringify(value)+'\n'); };
 const stateDir = path.join(process.env.LOCALAPPDATA || os.homedir(), 'CodasWindowsAgent', 'state-v3');
 let store = null, sessionOrigin = null;
 const profilePath = path.join(stateDir, 'profile.json');
 let active = false, stopping = false, connected = false, pending = null, backend = null;
-let coreCandidate=null, corePoll=null;
+let coreCandidate=null, corePoll=null, viewPoll=null;
 let publicProbe = null, lastProbeAt = 0, publicEpoch = 0;
 const equalPath = (a,b) => a.toLowerCase() === b.toLowerCase();
 const fail = (code) => { throw Error(code); };
@@ -52,6 +52,7 @@ async function stop() {
   settle(false);
   send({type:'state',value:'stopped'});
   clearInterval(corePoll);
+  clearInterval(viewPoll);
   try { await coreCandidate?.stop(); } catch { send({type:'error',code:'DCE_STOP_UNVERIFIED'}); }
   // Close only the foreground worker's own backend; IPC also closes it if the worker dies.
   await backend?.close();
@@ -167,18 +168,27 @@ async function start(message) {
         const accessToken=()=>tokenRequest??(tokenRequest=localOAuth.accessToken().finally(()=>{tokenRequest=null;}));
         const authorizePayload=async payload=>{
           if(!active||stopping)return false;
-          if(payload?.jsonrpc==='2.0'&&payload.method==='tools/call'&&payload.params?.name==='codassol_list_devices')return true;
+          if(isDceLocalMetadata(payload))return true;
           const job={expiresAt:Date.now()+15000,payload:{type:'devspace-http',request:{method:'POST',path:'/mcp',bodyBase64:Buffer.from(JSON.stringify(payload)).toString('base64')}}};
           const kind=classifyJob(job);
           if(kind.type==='protocol')return true;
           return authorizeSessionTool({mode:authorizationMode,kind,job,getState:()=>({enabled:active&&!stopping,connected:active&&!stopping}),verifyBackend:()=>verifyApprovedBackend(root)});
         };
-        coreCandidate=await startDceDesktopCandidate({directory:candidateDir,verifyPrivateDirectory:verify,localRouter:{label:os.hostname(),roots,backendPort:BACKEND_PORT,hasConsent:()=>active&&!stopping,checkBackend:async()=>{await backend.check();return !stopping;},accessToken,authorizePayload}});
+        coreCandidate=await startDceDesktopCandidate({directory:candidateDir,verifyPrivateDirectory:verify,localRouter:{label:os.hostname(),roots,backendPort:BACKEND_PORT,hasConsent:()=>active&&!stopping,checkBackend:async()=>{await backend.check();return !stopping;},accessToken,authorizePayload,proxy:process.env.HTTPS_PROXY||process.env.https_proxy||process.env.HTTP_PROXY||process.env.http_proxy||undefined}});
         if(!coreCandidate)fail('DCE_PROFILE_UNVERIFIED');
         if(stopping){await coreCandidate.stop();return;}
-        const publish=()=>send({type:'coreCandidate',value:coreCandidate.status()});
-        publish();corePoll=setInterval(publish,1000);
+        // Publish status independently of the renderer. Match the Mac DCE
+        // signed-ledger display rather than the old SSE coordinator view.
         state('reconnecting');
+        const publish=()=>send({type:'coreCandidate',value:coreCandidate.status()});
+        let viewBusy=false;
+        const publishView=async()=>{
+          if(stopping||viewBusy)return;viewBusy=true;
+          try{const value=await coreCandidate.readNetworkView();if(!stopping)send({type:'networkView',source:'dce',value});}
+          finally{viewBusy=false;}
+        };
+        publish();corePoll=setInterval(publish,1000);
+        void publishView();viewPoll=setInterval(()=>{void publishView();},3000);
         // Remain alive and keep the already authorized backend owned by this
         // worker even while the original coordinator is offline.
         await new Promise(resolve=>{const timer=setInterval(()=>{if(stopping){clearInterval(timer);resolve();}},250);});

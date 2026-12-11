@@ -10,6 +10,14 @@ export function desktopCandidateMode(profile) {
   throw Error('DCE_PROFILE_UNVERIFIED');
 }
 
+// Only these router-local metadata calls bypass the backend tool allowlist.
+// They remain subject to DCE public OAuth, local consent and live Core fencing.
+export function isDceLocalMetadata(payload) {
+  if(payload?.jsonrpc!=='2.0'||payload.method!=='tools/call'||!payload.params||Array.isArray(payload.params))return false;
+  const {name,arguments:args={}}=payload.params;
+  return ['codas_dce_status','codassol_list_devices'].includes(name)&&args!==null&&typeof args==='object'&&!Array.isArray(args)&&Object.keys(args).length===0&&Object.keys(payload.params).every(k=>['name','arguments'].includes(k));
+}
+
 // A local user must explicitly select each drive or folder; no implicit grant.
 export function validateWindowsRootScope(value, home, systemRoot) {
   const w=path.win32;

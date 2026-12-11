@@ -118,6 +118,21 @@ export async function startDceDesktopCandidate({directory,verifyPrivateDirectory
       }});}catch(error){enabled=false;await service.stop();throw error;}
     }
   }else service=await startDceMembershipService({identity,supervisor,port,intervalMs:1000});
+  // Display-only projection of authenticated Witness state and the verified
+  // local replica. Never feeds election or authorization; unknown != offline.
+  async function readNetworkView(){
+    if(!sharedWss||!enabled||!transportReady||!consent())return null;
+    try{
+      const state=await client.request('status');
+      if(!state||state.networkId!==networkId||state.ownerId!==ownerId||!Number.isSafeInteger(state.epoch))return null;
+      const ledger=await replica.load(state.latest.revision,state.latest.digest);
+      if(!enabled||!transportReady||!consent())return null;
+      const nodes=ledger.nodes.filter(n=>!n.revoked);
+      if(!nodes.some(n=>n.nodeId===nodeId))return null;
+      const leader=!state.pending&&state.leaseExpiresAt>clock()&&nodes.some(n=>n.nodeId===state.leaderNodeId&&n.coreAllowed)?state.leaderNodeId:null;
+      return {version:1,localId:nodeId,coreId:leader,epoch:state.epoch,pending:Boolean(state.pending),devices:nodes.map(n=>({id:n.nodeId,name:n.label,platform:n.platform,formFactor:n.platform==='darwin'?'laptop':n.platform==='android'||n.platform==='ios'?'phone':'desktop',presence:n.nodeId===nodeId||n.nodeId===leader?'online':'unknown',eligible:n.coreAllowed===true}))};
+    }catch{return null;}
+  }
   let stopping;
-  return Object.freeze({status(){const s=service.status(),coreRunning=consent()&&backendReady&&transportReady&&s.mayServe===true;return {mode:'dce',networkId,nodeId,coreRunning,coreRole:coreRunning?'core':enabled&&s.role!=='core'?s.role:'recovering',candidateRunning:enabled,executionEnabled:execution&&coreRunning,...(sharedWss?{transport:'WSS',transportConnected:transportReady}:{}),...(coreRunning?{coreEpoch:s.epoch}:{})};},stop(){if(stopping)return stopping;enabled=false;transportReady=false;stopping=(async()=>{try{await transport?.stop();}finally{await service.stop();}})();return stopping;}});
+  return Object.freeze({readNetworkView,status(){const s=service.status(),coreRunning=consent()&&backendReady&&transportReady&&s.mayServe===true;return {mode:'dce',networkId,nodeId,coreRunning,coreRole:coreRunning?'core':enabled&&s.role!=='core'?s.role:'recovering',candidateRunning:enabled,executionEnabled:execution&&coreRunning,...(sharedWss?{transport:'WSS',transportConnected:transportReady}:{}),...(coreRunning?{coreEpoch:s.epoch}:{})};},stop(){if(stopping)return stopping;enabled=false;transportReady=false;stopping=(async()=>{try{await transport?.stop();}finally{await service.stop();}})();return stopping;}});
 }

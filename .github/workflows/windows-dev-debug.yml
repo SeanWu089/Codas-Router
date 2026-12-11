@@ -1,7 +1,7 @@
-name: Codas Windows RC9 full-function hot restart candidate
+name: Codas Windows DCE acceptance and hot restart preview
 on:
   push:
-    branches: [feat/windows-hot-restart-dev-20261209]
+    branches: [review/windows-dce-acceptance-20261211]
   workflow_dispatch:
 permissions:
   contents: read
@@ -18,7 +18,9 @@ jobs:
       - name: Native ACL and election tests (before dependency builds)
         shell: pwsh
         run: |
-          node --test clients/windows/runtime/test/network-state-acl.test.mjs clients/windows/runtime/test/network-native-integration.test.mjs test/dce-desktop-candidate.test.js
+          npm ci --ignore-scripts --omit=optional
+          if ($LASTEXITCODE -ne 0) { throw 'Router dependency installation failed' }
+          node --test clients/windows/runtime/test/runtime-session.test.mjs clients/windows/runtime/test/runtime-bridge-native.test.mjs clients/windows/runtime/test/network-state-acl.test.mjs clients/windows/runtime/test/network-native-integration.test.mjs test/dce-desktop-candidate.test.js
           if ($LASTEXITCODE -ne 0) { throw 'Native candidate preflight failed' }
   backend-vendor:
     needs: native-acl-gate
@@ -182,7 +184,7 @@ jobs:
           }
           Write-Host 'Runtime, fixture transport and pinned Router integration passed. Public Cloudflare and real operator acceptance remain separate.'
   windows-agent:
-    if: github.ref_name == 'feat/windows-hot-restart-dev-20261209'
+    if: github.ref_name == 'review/windows-dce-acceptance-20261211'
     name: Build complete Debug bundle after preflight
     needs: [backend-vendor, backend-preflight]
     runs-on: windows-2025
@@ -238,30 +240,58 @@ jobs:
       - name: Fast native ACL and election preflight before compilation
         shell: pwsh
         run: |
-          & (Join-Path $env:CODAS_NODE_HOME 'node.exe') --test clients/windows/runtime/test/network-state-acl.test.mjs clients/windows/runtime/test/network-native-integration.test.mjs test/dce-desktop-candidate.test.js
+          & (Join-Path $env:CODAS_NODE_HOME 'npm.cmd') ci --ignore-scripts --omit=optional
+          if ($LASTEXITCODE -ne 0) { throw 'Router dependency installation failed' }
+          & (Join-Path $env:CODAS_NODE_HOME 'node.exe') --test clients/windows/runtime/test/runtime-session.test.mjs clients/windows/runtime/test/runtime-bridge-native.test.mjs clients/windows/runtime/test/network-state-acl.test.mjs clients/windows/runtime/test/network-native-integration.test.mjs test/dce-desktop-candidate.test.js
           if ($LASTEXITCODE -ne 0) { throw 'Native candidate preflight failed' }
-      - name: Build complete RC9 Debug bundle
+      - name: Build complete Debug bundle
         shell: pwsh
         working-directory: clients/windows
         run: |
-          & .\windows\packaging\build-agent.ps1 -HotRestartBundle
+          $dce = $env:GITHUB_REF_NAME -eq 'review/windows-dce-acceptance-20261211'
+          & .\windows\packaging\build-agent.ps1 -HotRestartBundle -DceAcceptanceBundle:$dce
           if ($LASTEXITCODE -ne 0) { throw 'Debug packaging failed' }
+      - name: Build matching Standard portable bundle and compare runtime contents
+        if: github.ref_name == 'review/windows-dce-acceptance-20261211'
+        shell: pwsh
+        working-directory: clients/windows
+        run: |
+          & .\windows\packaging\build-agent.ps1 -DceAcceptanceBundle
+          if ($LASTEXITCODE -ne 0) { throw 'Standard packaging failed' }
+          $debug = (Resolve-Path 'build/windows/x64/runner/Debug/runtime').Path
+          $standard = (Resolve-Path 'build/windows/x64/runner/Release/runtime').Path
+          function Get-RuntimeHashes([string]$root) {
+            Get-ChildItem -LiteralPath $root -File -Recurse | ForEach-Object {
+              [PSCustomObject]@{File=$_.FullName.Substring($root.Length+1); Hash=(Get-FileHash $_.FullName -Algorithm SHA256).Hash}
+            } | Sort-Object File
+          }
+          $differences = Compare-Object @(Get-RuntimeHashes $debug) @(Get-RuntimeHashes $standard) -Property File,Hash
+          if ($differences) { throw 'Standard/Debug runtime bytes differ' }
+          if (!(Test-Path 'build/windows/x64/runner/Release/CodasWindowsAgent.exe')) { throw 'Standard executable missing' }
+          Write-Host 'Standard and Debug runtime payloads are byte-identical.'
       - name: Verify bundle and archive matching source
         shell: pwsh
         run: |
           $bundle = 'clients/windows/build/windows/x64/runner/Debug'
-          foreach ($name in @('CodasWindowsAgent.exe','data/flutter_assets/kernel_blob.bin','runtime/node.exe','runtime/desktop-worker.mjs','runtime/network-onboarding-worker.mjs','runtime/network-router/src/dce-desktop-candidate.js','runtime/devspace/node_modules/@waishnav/devspace/dist/cli.js')) {
+          foreach ($name in @('CodasWindowsAgent.exe','data/flutter_assets/kernel_blob.bin','runtime/node.exe','runtime/desktop-worker.mjs','runtime/desktop-runtime-bridge.mjs','runtime/runtime-session.mjs','runtime/network-router/node_modules/ws/package.json','runtime/network-router/node_modules/https-proxy-agent/package.json','runtime/network-onboarding-worker.mjs','runtime/network-router/src/dce-desktop-candidate.js','runtime/devspace/node_modules/@waishnav/devspace/dist/cli.js')) {
             if (!(Test-Path (Join-Path $bundle $name))) { throw "Missing $name" }
           }
-          git archive --format=zip -o "$env:RUNNER_TEMP/codas-rc9-source.zip" HEAD clients/windows clients/shared/network_view
+          git archive --format=zip -o "$env:RUNNER_TEMP/codas-dce-source.zip" HEAD clients/windows clients/shared/network_view
           if ($LASTEXITCODE -ne 0) { throw 'Source archive failed' }
       - uses: actions/upload-artifact@v7.0.2
         with:
-          name: Codas-Windows-RC9-Full-Debug
+          name: Codas-Windows-DCE-Debug-preview
           path: clients/windows/build/windows/x64/runner/Debug/
           if-no-files-found: error
       - uses: actions/upload-artifact@v7.0.2
         with:
-          name: Codas-Windows-RC9-Full-source
-          path: ${{ runner.temp }}/codas-rc9-source.zip
+          name: Codas-Windows-DCE-matching-source
+          path: ${{ runner.temp }}/codas-dce-source.zip
+          if-no-files-found: error
+
+      - uses: actions/upload-artifact@v7.0.2
+        if: github.ref_name == 'review/windows-dce-acceptance-20261211'
+        with:
+          name: Codas-Windows-DCE-Standard-preview
+          path: clients/windows/build/windows/x64/runner/Release/
           if-no-files-found: error

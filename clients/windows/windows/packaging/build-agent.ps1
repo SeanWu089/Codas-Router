@@ -1,4 +1,4 @@
-param([switch]$NetworkOnboardingPreview, [switch]$HotRestartBundle)
+param([switch]$NetworkOnboardingPreview, [switch]$HotRestartBundle, [switch]$DceAcceptanceBundle)
 $ErrorActionPreference = 'Stop'
 $root = (Resolve-Path (Join-Path $PSScriptRoot '..\..')).Path
 Push-Location $root
@@ -10,7 +10,7 @@ try {
     if ($LASTEXITCODE -ne 0) { throw 'flutter analyze failed' }
     & $flutter test
     if ($LASTEXITCODE -ne 0) { throw 'flutter test failed' }
-    $buildNumber = if ($NetworkOnboardingPreview) { 9 } else { 10 }
+    $buildNumber = if ($DceAcceptanceBundle) { 11 } elseif ($NetworkOnboardingPreview) { 9 } else { 10 }
     $previewArgs = if ($NetworkOnboardingPreview) { @('--dart-define=CODAS_NETWORK_ONBOARDING=true') } else { @() }
     $mode = if ($HotRestartBundle) { "debug" } else { "release" }
     & $flutter build windows "--$mode" --target lib/agent_desktop.dart --build-name 0.2.0 --build-number $buildNumber @previewArgs
@@ -33,7 +33,7 @@ try {
     try {
         & $npm ci --ignore-scripts --no-audit --no-fund
         if ($LASTEXITCODE -ne 0) { throw 'Runtime dependencies failed' }
-        & $node --test test/policy.test.mjs test/session.test.mjs test/proxy.test.mjs test/managed-backend.test.mjs
+        & $node --test test/policy.test.mjs test/session.test.mjs test/proxy.test.mjs test/managed-backend.test.mjs test/runtime-session.test.mjs test/runtime-bridge-native.test.mjs
         if ($LASTEXITCODE -ne 0) { throw 'Agent tests failed' }
     } finally { Pop-Location }
 
@@ -64,9 +64,17 @@ try {
     foreach ($file in @('desktop-worker.mjs', 'desktop-policy.mjs','managed-backend.mjs','backend-preload.mjs','session-generations.mjs','package.json','package-lock.json')) {
         Copy-Item (Join-Path $root "runtime\$file") $runtime
     }
+    foreach ($file in @('desktop-runtime-bridge.mjs','runtime-session.mjs')) {
+        Copy-Item (Join-Path $root "runtime\$file") $runtime
+    }
     Copy-Item (Join-Path $root 'runtime\core') $runtime -Recurse
     & {
         $repo = (Resolve-Path (Join-Path $root '..\..')).Path
+        Push-Location $repo
+        try {
+            & $npm ci --ignore-scripts --omit=optional --no-audit --no-fund
+            if ($LASTEXITCODE -ne 0) { throw 'Locked Router dependencies failed' }
+        } finally { Pop-Location }
         & $node (Join-Path $repo 'scripts\windows\stage-network-router.mjs') (Join-Path $runtime 'network-router')
         if ($LASTEXITCODE -ne 0) { throw 'Network Router staging failed' }
         foreach ($file in @('network-onboarding-worker.mjs','network-state-acl.mjs')) {
@@ -74,7 +82,7 @@ try {
         }
         Push-Location $repo
         try {
-            & $node --test test/network-onboarding.test.js test/onboarding-controller.test.js test/network-router-staging.test.js test/network-ingress.test.js test/network-presence.test.js test/network-directory-grant.test.js test/dce-desktop-candidate.test.js test/dce-router-service.test.js test/dce-router-election-integration.test.js test/dce-runtime-admission.test.js test/dce-public-access.test.js test/dce-mcp-ingress.test.js clients/windows/runtime/test/network-state-acl.test.mjs clients/windows/runtime/test/network-native-integration.test.mjs
+            & $node --test test/network-onboarding.test.js test/onboarding-controller.test.js test/network-router-staging.test.js test/network-ingress.test.js test/network-presence.test.js test/network-directory-grant.test.js test/dce-desktop-candidate.test.js test/dce-router-service.test.js test/dce-steady-core-performance.test.js test/dce-router-election-integration.test.js test/dce-runtime-admission.test.js test/dce-public-access.test.js test/dce-mcp-ingress.test.js clients/windows/runtime/test/network-state-acl.test.mjs clients/windows/runtime/test/network-native-integration.test.mjs
             if ($LASTEXITCODE -ne 0) { throw 'Network onboarding contract failed' }
         } finally { Pop-Location }
     }
@@ -87,14 +95,15 @@ try {
     Copy-Item (Join-Path $vendor 'devspace') $runtime -Recurse
     if ((Get-FileHash (Join-Path $runtime 'devspace\node_modules\@waishnav\devspace\dist\cli.js') -Algorithm SHA256).Hash -ne '6028e1940c3fb728b270cb384f4f617b50fbf60e87783cf0c971d97b15c02ff5') { throw 'DevSpace CLI pin mismatch' }
     if ((Get-FileHash (Join-Path $runtime 'devspace\node_modules\better-sqlite3\build\Release\better_sqlite3.node') -Algorithm SHA256).Hash -ne 'c4b95a94a963258a9ef41b12fd3bb86f0b08a2ac5c5b499fe94de57a5443682d') { throw 'SQLite native binary pin mismatch' }
-    if (Get-ChildItem $runtime -File -Recurse | Where-Object { $_.Name -in @('agent.json','auth.json','profile.json','router.json','devices.json','bindings.json','core-active.lock','dce-client.private.json','dce-observation.json','dce-public-auth.json','production-enrollment.private.json') -or $_.Name -like 'dce-revision-*.json' }) {
+    if (Get-ChildItem $runtime -File -Recurse | Where-Object { $_.Name -in @('agent.json','auth.json','profile.json','router.json','devices.json','bindings.json','core-active.lock','dce-client.private.json','dce-observation.json','dce-public-auth.json','production-enrollment.private.json','session.json') -or $_.Name -like 'dce-revision-*.json' }) {
         throw 'Disallowed runtime state in package'
     }
     $manifest = [ordered]@{
-        version = $(if ($NetworkOnboardingPreview) { '0.2.0-network-preview.1' } else { '0.2.0-rc.9' })
+        version = $(if ($DceAcceptanceBundle) { '0.2.0-dce-preview.1' } elseif ($NetworkOnboardingPreview) { '0.2.0-network-preview.1' } else { '0.2.0-rc.9' })
+        runtimeLifecycle = 'independent per-user host; identical in Standard and Debug'
         networkOnboardingPreview = [bool]$NetworkOnboardingPreview
         dceCandidate = 'opt-in owner-provisioned local-router or membership-only; no legacy state migration or automatic public ingress'
-        ingress = 'user-selected validated HTTPS origin; SSE only'
+        ingress = 'user-selected validated HTTPS origin; shared WSS for explicit DCE profile, legacy SSE otherwise'
         coreSource = 'd67b37b069725b29c4bc829860c9bb33a590715f'
         coreAdapter = 'explicit local session grant, existing tool allowlist, stop guard and redirect rejection'
         nodeVersion = '22.23.3'
@@ -110,6 +119,12 @@ try {
 
     if ($HotRestartBundle) {
         if (!(Test-Path (Join-Path $release "data\flutter_assets\kernel_blob.bin"))) { throw "Debug kernel missing" }
+        Get-Item $release
+        return
+    }
+    # The DCE acceptance build is a portable preview, not an upgrade to an
+    # installed production node. Release and Debug contain the same runtime.
+    if ($DceAcceptanceBundle) {
         Get-Item $release
         return
     }

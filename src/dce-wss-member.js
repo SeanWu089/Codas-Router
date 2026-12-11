@@ -18,19 +18,23 @@ export function startDceWssMember({issuer,nodeId,secret,service,client,active,pr
     if(seen.size>=4096){ws.close(1008,'session limit');return;}seen.add(msg.id);
     const reply=(status,error)=>({status,headers:{'content-type':'application/json'},body:Buffer.from(JSON.stringify({error})).toString('base64')});
     let response;
+    const started=performance.now();let statusMs=null,routerMs=null,bodyMs=null;
     if(job)response=reply(503,'local_busy');
     else{
       const controller=new AbortController();job={ws,controller};const timer=setTimeout(()=>controller.abort(),Math.max(1,msg.deadline-clock()));
       try{
         const body=decodeWssBody(msg.body),headers=safeHeaders(msg.headers,'request');
-        const state=await client.request('status');
+        const statusStarted=performance.now();
+        let state;try{state=await client.request('status');}finally{statusMs=Math.round(performance.now()-statusStarted);}
         const status=service.status();
         if(!isActive()||socket!==ws||controller.signal.aborted||state?.pending||state?.leaderNodeId!==nodeId||state.epoch!==msg.route.epoch||state.leaseExpiresAt<=clock()||state.latest?.revision!==msg.route.revision||state.latest?.digest!==msg.route.digest||status.role!=='core'||status.epoch!==msg.route.epoch)response=reply(503,'core_authority_unavailable');
         else{
           // Fixed loopback path only. Existing local Router checks live
           // authority, OAuth revocation, allowed root and exact tool policy.
-          const r=await fetchFn(origin.origin+'/mcp',{method:'POST',headers,body,redirect:'error',signal:controller.signal});
-          response={status:r.status,headers:safeHeaders(r.headers,'response'),body:await readWssBody(r,WSS_MAX_RESPONSE_BODY)};
+          const routerStarted=performance.now();
+          let r;try{r=await fetchFn(origin.origin+'/mcp',{method:'POST',headers,body,redirect:'error',signal:controller.signal});}finally{routerMs=Math.round(performance.now()-routerStarted);}
+          const bodyStarted=performance.now();
+          try{response={status:r.status,headers:safeHeaders(r.headers,'response'),body:await readWssBody(r,WSS_MAX_RESPONSE_BODY)};}finally{bodyMs=Math.round(performance.now()-bodyStarted);}
           // Scoped acceptance diagnostics: fixed tool names, status, and
           // allowlisted error categories only; never log arguments/results.
           try{const req=JSON.parse(body.toString('utf8'));const name=req.params?.name;if(['codas_dce_status','codassol_list_devices','open_workspace','read'].includes(name)){
@@ -44,6 +48,9 @@ export function startDceWssMember({issuer,nodeId,secret,service,client,active,pr
       }catch(e){const code=e?.code==='wss_body_limit'?'upstream_response_too_large':'upstream_outcome_unknown';console.log(JSON.stringify({event:'dce-wss-failure',error:code,epoch:msg.route.epoch,correlation_id:msg.id}));response=reply(502,code);}
       finally{clearTimeout(timer);if(job?.controller===controller)job=null;}
     }
+    // Only numeric durations and existing opaque correlation metadata; no
+    // bearer, arguments, results or file paths enter performance logs.
+    console.log(JSON.stringify({event:'dce-wss-timing',correlation_id:msg.id,epoch:msg.route.epoch,http:response.status,status_ms:statusMs,router_ms:routerMs,body_ms:bodyMs,total_ms:Math.round(performance.now()-started)}));
     if(!isActive()||socket!==ws||ws.readyState!==WebSocket.OPEN||clock()>=msg.deadline)return;
     try{if(ws.bufferedAmount>WSS_MAX_FRAME)throw Error('backpressure');ws.send(encodeWssMessage({type:'result',id:msg.id,route:msg.route,response}));}catch{ws.close(1011,'response unavailable');}
   }
