@@ -1087,6 +1087,7 @@ class _AgentPageState extends State<AgentPage>
     'RUNTIME_HOST_CHANNEL_LOST' => '本地界面连接中断，正在尝试恢复；节点可能仍在运行。',
     'RUNTIME_HOST_UNAVAILABLE' => '无法确认本地运行时状态，请重新连接。',
     'STOP_NOT_VERIFIED' => '尚未确认访问组件退出，请再次关闭或退出应用。',
+    'DCE_PROVISIONING_REQUIRED' => '需要由网络所有者完成 DCE 配置签发。原设备身份保持不变。',
     'DCE_PROFILE_UNVERIFIED' => 'DCE 配置未通过验证，未切换到旧连接方式。',
     'DCE_LOCAL_CONSENT_REQUIRED' => 'DCE 需要已配对设备的本地访问授权。',
     _ => '未能完成连接或配对，请检查配置与已授权的本地运行环境。',

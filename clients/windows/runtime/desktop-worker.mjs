@@ -138,6 +138,15 @@ async function start(message) {
           config.device?.platform!=='win32' || !Array.isArray(config.device.roots) || !config.device.roots.length ||
           config.device.roots.some(r=>typeof r!=='string')) fail('PAIRING_PROFILE_MISMATCH');
     }
+    // Materialize an explicitly owner-provisioned production profile before
+    // starting the managed backend. Missing or invalid DCE provisioning
+    // fails closed; it is not permission to switch back to legacy SSE.
+    const candidateDir=path.join(process.env.LOCALAPPDATA,'CodasWindowsNetworkPreview','network-v2');
+    const {createWindowsPrivateDirectoryAdapter}=await import('./network-state-acl.mjs');
+    const verify=createWindowsPrivateDirectoryAdapter({appFolder:'CodasWindowsNetworkPreview',batchRead:true});
+    const {prepareProductionDceProfile}=await import('./network-router/src/dce-production-profile.js');
+    await prepareProductionDceProfile({directory:candidateDir,verifyPrivateDirectory:verify,
+      legacyDevice:config?.device,approvedRoots:roots,localConsent:authorizationMode==='session-v1'});
     diagnostic('backend','checking');
     backend=await startManagedBackend({stateDir,root:roots,previousRoots:config?.device.roots,isStopping:()=>stopping,onExit:()=>{if(!stopping){send({type:'error',code:'BUNDLED_BACKEND_UNAVAILABLE'});void stop();}}});
     process.env.CODASSOL_DEVSPACE_AUTH_FILE=backend.authFile;
@@ -146,15 +155,12 @@ async function start(message) {
     // Explicit production-candidate mode is hosted by the same worker that
     // owns the verified local backend and access grant. Never run legacy SSE
     // concurrently with this candidate. Missing profile leaves RC9 unchanged.
-    const candidateDir=path.join(process.env.LOCALAPPDATA,'CodasWindowsNetworkPreview','network-v2');
     const candidateFile=path.join(candidateDir,'dce-client.private.json');
     let candidateMode=false, candidatePresent=false;
     try {
       const s=await lstat(candidateFile);
       candidatePresent=true;
       if(!s.isFile()||s.isSymbolicLink())fail('DCE_PROFILE_UNVERIFIED');
-      const {createWindowsPrivateDirectoryAdapter}=await import('./network-state-acl.mjs');
-      const verify=createWindowsPrivateDirectoryAdapter({appFolder:'CodasWindowsNetworkPreview',batchRead:true});
       await verify(candidateDir,{create:false});
       const candidateProfile=JSON.parse(await readFile(candidateFile,'utf8'));
       candidateMode=desktopCandidateMode(candidateProfile)==='local-router';
@@ -221,7 +227,7 @@ async function start(message) {
     if(!stopping) state('stopped');
   } catch(e) {
     if(!stopping) {
-      const known=['WINDOWS_REQUIRED','LOCAL_CONSENT_REQUIRED','HTTPS_ORIGIN_REQUIRED','LEGACY_INGRESS_RETIRED','WORKSPACE_REQUIRED','WORKSPACE_SCOPE_REQUIRED','APPROVED_BACKEND_CONFIG_REQUIRED','BACKEND_SCOPE_MISMATCH','APPROVED_BACKEND_UNAVAILABLE','BUNDLED_BACKEND_MISSING','BUNDLED_BACKEND_UNAVAILABLE','PAIRING_PROFILE_MISMATCH','PAIRING_REQUIRED','DCE_PROFILE_UNVERIFIED','DCE_LOCAL_CONSENT_REQUIRED'];
+      const known=['WINDOWS_REQUIRED','LOCAL_CONSENT_REQUIRED','HTTPS_ORIGIN_REQUIRED','LEGACY_INGRESS_RETIRED','WORKSPACE_REQUIRED','WORKSPACE_SCOPE_REQUIRED','APPROVED_BACKEND_CONFIG_REQUIRED','BACKEND_SCOPE_MISMATCH','APPROVED_BACKEND_UNAVAILABLE','BUNDLED_BACKEND_MISSING','BUNDLED_BACKEND_UNAVAILABLE','PAIRING_PROFILE_MISMATCH','PAIRING_REQUIRED','DCE_PROFILE_UNVERIFIED','DCE_LOCAL_CONSENT_REQUIRED','DCE_PROVISIONING_REQUIRED'];
       const code=known.includes(e?.message)?e.message:
         stage==='sse'&&e?.code==='SSE_UNAVAILABLE'?'SSE_UNAVAILABLE':
         stage==='sse'&&[401,403].includes(e?.status)?'SSE_AUTH_REJECTED':

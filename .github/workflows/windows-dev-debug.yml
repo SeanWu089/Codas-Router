@@ -20,7 +20,7 @@ jobs:
         run: |
           npm ci --ignore-scripts --omit=optional
           if ($LASTEXITCODE -ne 0) { throw 'Router dependency installation failed' }
-          node --test --test-concurrency=1 clients/windows/runtime/test/runtime-session.test.mjs clients/windows/runtime/test/runtime-bridge-native.test.mjs clients/windows/runtime/test/network-state-acl.test.mjs clients/windows/runtime/test/network-native-integration.test.mjs test/dce-desktop-candidate.test.js
+          node --test --test-concurrency=1 clients/windows/runtime/test/runtime-session.test.mjs clients/windows/runtime/test/runtime-bridge-native.test.mjs clients/windows/runtime/test/network-state-acl.test.mjs clients/windows/runtime/test/network-native-integration.test.mjs test/dce-production-issuer.test.js test/dce-production-profile.test.js test/dce-desktop-candidate.test.js
           if ($LASTEXITCODE -ne 0) { throw 'Native candidate preflight failed' }
   backend-vendor:
     needs: native-acl-gate
@@ -242,7 +242,7 @@ jobs:
         run: |
           & (Join-Path $env:CODAS_NODE_HOME 'npm.cmd') ci --ignore-scripts --omit=optional
           if ($LASTEXITCODE -ne 0) { throw 'Router dependency installation failed' }
-          & (Join-Path $env:CODAS_NODE_HOME 'node.exe') --test --test-concurrency=1 clients/windows/runtime/test/runtime-session.test.mjs clients/windows/runtime/test/runtime-bridge-native.test.mjs clients/windows/runtime/test/network-state-acl.test.mjs clients/windows/runtime/test/network-native-integration.test.mjs test/dce-desktop-candidate.test.js
+          & (Join-Path $env:CODAS_NODE_HOME 'node.exe') --test --test-concurrency=1 clients/windows/runtime/test/runtime-session.test.mjs clients/windows/runtime/test/runtime-bridge-native.test.mjs clients/windows/runtime/test/network-state-acl.test.mjs clients/windows/runtime/test/network-native-integration.test.mjs test/dce-production-issuer.test.js test/dce-production-profile.test.js test/dce-desktop-candidate.test.js
           if ($LASTEXITCODE -ne 0) { throw 'Native candidate preflight failed' }
       - name: Build complete Debug bundle
         shell: pwsh
@@ -273,7 +273,7 @@ jobs:
         shell: pwsh
         run: |
           $bundle = 'clients/windows/build/windows/x64/runner/Debug'
-          foreach ($name in @('CodasWindowsAgent.exe','data/flutter_assets/kernel_blob.bin','runtime/node.exe','runtime/desktop-worker.mjs','runtime/desktop-runtime-bridge.mjs','runtime/runtime-session.mjs','runtime/network-router/node_modules/ws/package.json','runtime/network-router/node_modules/https-proxy-agent/package.json','runtime/network-onboarding-worker.mjs','runtime/network-router/src/dce-desktop-candidate.js','runtime/devspace/node_modules/@waishnav/devspace/dist/cli.js')) {
+          foreach ($name in @('CodasWindowsAgent.exe','data/flutter_assets/kernel_blob.bin','runtime/node.exe','runtime/desktop-worker.mjs','runtime/desktop-runtime-bridge.mjs','runtime/runtime-session.mjs','runtime/network-router/node_modules/ws/package.json','runtime/network-router/node_modules/https-proxy-agent/package.json','runtime/network-onboarding-worker.mjs','runtime/network-router/src/dce-desktop-candidate.js','runtime/network-router/src/dce-production-profile.js','runtime/dce-provisioning-import.mjs','runtime/devspace/node_modules/@waishnav/devspace/dist/cli.js')) {
             if (!(Test-Path (Join-Path $bundle $name))) { throw "Missing $name" }
           }
           git archive --format=zip -o "$env:RUNNER_TEMP/codas-dce-source.zip" HEAD clients/windows clients/shared/network_view

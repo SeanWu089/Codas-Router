@@ -25,8 +25,10 @@ export async function startDceDesktopCandidate({directory,verifyPrivateDirectory
   const {networkId,ownerId,nodeId,endpoint,ownerPublicKey,port}=c;
   let {authToken,privateKey}=c;
   if(c.enrollmentFile!==undefined){
-    const expected=process.platform==='win32'?'device.private.json':'mac-enrollment.private.json';
-    if(c.transport!=='shared-wss-v1'||c.enrollmentFile!==expected||authToken!==undefined||privateKey!==undefined)throw Error('Explicit existing enrollment required');
+    const allowed=process.platform==='win32'?['device.private.json','production-enrollment.private.json']:['mac-enrollment.private.json'];
+    const expected=c.enrollmentFile;
+    if(!allowed.includes(expected))throw Error('Explicit existing enrollment required');
+    if(c.transport!=='shared-wss-v1'||authToken!==undefined||privateKey!==undefined)throw Error('Explicit existing enrollment required');
     const enrolledFile=path.join(directory,expected);
     await storage.checkFile(enrolledFile,4096);
     const enrollment=JSON.parse(await readFile(enrolledFile,'utf8'));

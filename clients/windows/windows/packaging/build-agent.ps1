@@ -77,12 +77,12 @@ try {
         } finally { Pop-Location }
         & $node (Join-Path $repo 'scripts\windows\stage-network-router.mjs') (Join-Path $runtime 'network-router')
         if ($LASTEXITCODE -ne 0) { throw 'Network Router staging failed' }
-        foreach ($file in @('network-onboarding-worker.mjs','network-state-acl.mjs')) {
+        foreach ($file in @('network-onboarding-worker.mjs','network-state-acl.mjs','dce-provisioning-import.mjs')) {
             Copy-Item (Join-Path $root "runtime\$file") $runtime
         }
         Push-Location $repo
         try {
-            & $node --test test/network-onboarding.test.js test/onboarding-controller.test.js test/network-router-staging.test.js test/network-ingress.test.js test/network-presence.test.js test/network-directory-grant.test.js test/dce-desktop-candidate.test.js test/dce-router-service.test.js test/dce-steady-core-performance.test.js test/dce-router-election-integration.test.js test/dce-runtime-admission.test.js test/dce-public-access.test.js test/dce-mcp-ingress.test.js clients/windows/runtime/test/network-state-acl.test.mjs clients/windows/runtime/test/network-native-integration.test.mjs
+            & $node --test test/network-onboarding.test.js test/onboarding-controller.test.js test/network-router-staging.test.js test/network-ingress.test.js test/network-presence.test.js test/network-directory-grant.test.js test/dce-production-issuer.test.js test/dce-production-profile.test.js test/dce-desktop-candidate.test.js test/dce-router-service.test.js test/dce-steady-core-performance.test.js test/dce-router-election-integration.test.js test/dce-runtime-admission.test.js test/dce-public-access.test.js test/dce-mcp-ingress.test.js clients/windows/runtime/test/network-state-acl.test.mjs clients/windows/runtime/test/network-native-integration.test.mjs
             if ($LASTEXITCODE -ne 0) { throw 'Network onboarding contract failed' }
         } finally { Pop-Location }
     }
@@ -95,7 +95,7 @@ try {
     Copy-Item (Join-Path $vendor 'devspace') $runtime -Recurse
     if ((Get-FileHash (Join-Path $runtime 'devspace\node_modules\@waishnav\devspace\dist\cli.js') -Algorithm SHA256).Hash -ne '6028e1940c3fb728b270cb384f4f617b50fbf60e87783cf0c971d97b15c02ff5') { throw 'DevSpace CLI pin mismatch' }
     if ((Get-FileHash (Join-Path $runtime 'devspace\node_modules\better-sqlite3\build\Release\better_sqlite3.node') -Algorithm SHA256).Hash -ne 'c4b95a94a963258a9ef41b12fd3bb86f0b08a2ac5c5b499fe94de57a5443682d') { throw 'SQLite native binary pin mismatch' }
-    if (Get-ChildItem $runtime -File -Recurse | Where-Object { $_.Name -in @('agent.json','auth.json','profile.json','router.json','devices.json','bindings.json','core-active.lock','dce-client.private.json','dce-observation.json','dce-public-auth.json','production-enrollment.private.json','session.json') -or $_.Name -like 'dce-revision-*.json' }) {
+    if (Get-ChildItem $runtime -File -Recurse | Where-Object { $_.Name -in @('agent.json','auth.json','profile.json','router.json','devices.json','bindings.json','core-active.lock','dce-client.private.json','dce-observation.json','dce-public-auth.json','production-enrollment.private.json','dce-owner-trust.json','dce-production-bundle.json','session.json') -or $_.Name -like 'dce-revision-*.json' }) {
         throw 'Disallowed runtime state in package'
     }
     $manifest = [ordered]@{

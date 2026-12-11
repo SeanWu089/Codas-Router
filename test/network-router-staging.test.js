@@ -15,6 +15,10 @@ test('Windows preview stages standalone Router from same source and no private s
   assert.ok(hashes['onboarding-controller.js']);
   assert.ok(hashes['network-identity.js']);
   assert.ok(hashes['dce-desktop-candidate.js']);
+  assert.ok(hashes['dce-production-profile.js']);
+  assert.ok(hashes['dce-production-issuer.js']);
+  assert.equal(typeof (await import(pathToFileURL(path.join(dest,'src','dce-production-profile.js')).href)).prepareProductionDceProfile,'function');
+  assert.equal(typeof (await import(pathToFileURL(path.join(dest,'src','dce-production-profile.js')).href)).stageProductionProvisioning,'function');
   assert.equal(typeof (await import(pathToFileURL(path.join(dest,'src','dce-desktop-candidate.js')).href)).startDceDesktopCandidate,'function');
   assert.deepEqual((await readdir(dest)).sort(),['node_modules','package.json','source-manifest.json','src']);
   assert.deepEqual(JSON.parse(await readFile(path.join(dest,'source-manifest.json'))),hashes);
