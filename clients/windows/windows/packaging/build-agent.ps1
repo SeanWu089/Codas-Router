@@ -33,7 +33,7 @@ try {
     try {
         & $npm ci --ignore-scripts --no-audit --no-fund
         if ($LASTEXITCODE -ne 0) { throw 'Runtime dependencies failed' }
-        & $node --test test/policy.test.mjs test/session.test.mjs test/proxy.test.mjs test/managed-backend.test.mjs test/runtime-session.test.mjs test/runtime-bridge-native.test.mjs
+        & $node --test --test-concurrency=1 test/policy.test.mjs test/session.test.mjs test/proxy.test.mjs test/managed-backend.test.mjs test/runtime-session.test.mjs test/runtime-bridge-native.test.mjs
         if ($LASTEXITCODE -ne 0) { throw 'Agent tests failed' }
     } finally { Pop-Location }
 

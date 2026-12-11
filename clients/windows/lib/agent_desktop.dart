@@ -395,6 +395,9 @@ class AgentModel extends ChangeNotifier {
             phase = value['transportConnected'] == true
                 ? 'connected'
                 : 'reconnecting';
+            if (value['transportConnected'] != true) {
+              networkView = networkView?.stale();
+            }
           }
           _candidateExpiry = Timer(const Duration(seconds: 4), () {
             electedRole = 'recovering';
@@ -1053,6 +1056,7 @@ class _AgentPageState extends State<AgentPage>
   String get title => switch (model.phase) {
     _ when model.enabled && model.electedRole == 'core' => 'Core',
     _ when model.enabled && model.electedRole == 'non-core' => 'Non-Core',
+    _ when model.enabled && model.electedRole == 'recovering' => '正在同步',
     'connected' when model.connected => '已连接',
     'connecting' => '正在连接',
     'reconnecting' => '正在重连',
@@ -1193,6 +1197,8 @@ class _AgentPageState extends State<AgentPage>
         ? '尚未确认停止，请重试关闭'
         : model.phase == 'stopping'
         ? '正在关闭访问'
+        : model.connected && model.electedRole != null
+        ? '节点在线 · 访问范围以授权为准'
         : model.connected
         ? 'AI 助手可操作此设备'
         : model.phase == 'reconnecting'

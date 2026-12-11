@@ -53,13 +53,69 @@ class TestModel extends AgentModel {
 }
 
 void main() {
-  testWidgets('DCE Core display expires without fresh worker evidence', (tester) async {
-    final m = TestModel()..running = true..phase = 'reconnecting';
+  testWidgets(
+    'WSS node display follows live DCE evidence and never invents a Core',
+    (tester) async {
+      final m = TestModel()
+        ..running = true
+        ..phase = 'reconnecting';
+      await tester.pumpWidget(AgentDesktop(model: m));
+      final report = {
+        'type': 'coreCandidate',
+        'value': {
+          'mode': 'dce',
+          'transport': 'WSS',
+          'transportConnected': true,
+          'candidateRunning': true,
+          'coreRole': 'candidate',
+          'coreRunning': false,
+          'executionEnabled': false,
+        },
+      };
+      m.receive(report);
+      await tester.pump();
+      expect(m.connected, isTrue);
+      expect(m.electedRole, 'non-core');
+      expect(find.text('Non-Core'), findsWidgets);
+      expect(m.coreDevice, isNull);
+      m.receive({
+        'type': 'coreCandidate',
+        'value': {
+          'mode': 'dce',
+          'transport': 'WSS',
+          'transportConnected': false,
+          'candidateRunning': true,
+          'coreRole': 'recovering',
+          'coreRunning': false,
+          'executionEnabled': false,
+        },
+      });
+      await tester.pump();
+      expect(m.connected, isFalse);
+      expect(m.electedRole, 'recovering');
+      await tester.pumpWidget(const SizedBox());
+      m.dispose();
+    },
+  );
+
+  testWidgets('DCE Core display expires without fresh worker evidence', (
+    tester,
+  ) async {
+    final m = TestModel()
+      ..running = true
+      ..phase = 'reconnecting';
     await tester.pumpWidget(AgentDesktop(model: m));
-    final report = {'type': 'coreCandidate', 'value': {
-      'mode': 'dce', 'candidateRunning': true, 'coreRunning': true, 'coreRole': 'core',
-      'executionEnabled': true, 'coreEpoch': 2,
-    }};
+    final report = {
+      'type': 'coreCandidate',
+      'value': {
+        'mode': 'dce',
+        'candidateRunning': true,
+        'coreRunning': true,
+        'coreRole': 'core',
+        'executionEnabled': true,
+        'coreEpoch': 2,
+      },
+    };
     m.receive(report);
     await tester.pump();
     expect(m.electedRole, 'core');
@@ -107,8 +163,10 @@ void main() {
     expect(tester.widget<TextField>(field).enabled, isTrue);
     expect(tester.widget<TextField>(field).controller!.text, isEmpty);
     await tester.enterText(field, 'https://other.example.test');
-    expect(tester.widget<TextField>(field).controller!.text,
-      'https://other.example.test');
+    expect(
+      tester.widget<TextField>(field).controller!.text,
+      'https://other.example.test',
+    );
     await tester.pumpWidget(const SizedBox());
     m.dispose();
   });

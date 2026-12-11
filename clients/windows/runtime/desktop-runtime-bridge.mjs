@@ -18,7 +18,9 @@ const verify=createWindowsPrivateDirectoryAdapter({appFolder:folder,batchRead:tr
 const exists=async file=>{try{await lstat(file);return true;}catch(e){if(e.code==='ENOENT')return false;throw e;}};
 const emit=value=>{if(!process.stdout.destroyed)process.stdout.write(JSON.stringify(value)+'\n');};
 async function host(){
-  await verify(dir,{create:true});
+  // The explicit start client already created and protected this directory.
+  // Recheck the complete existing ACL in one batch before publishing.
+  await verify(dir,{create:false});
   if(await exists(record))return;
   const child=spawn(process.execPath,['--use-env-proxy',path.join(here,'desktop-worker.mjs')],{cwd:here,windowsHide:true,stdio:['pipe','pipe','ignore']});
   const output=createInterface({input:child.stdout});const secret=randomBytes(32).toString('hex');let published=false,initialTimer,exitHandled=false,session;
@@ -40,7 +42,8 @@ async function client(mode){
     if(mode!=='start')return;
     const daemon=spawn(process.execPath,['--use-env-proxy',fileURLToPath(import.meta.url),'host'],{cwd:here,detached:true,windowsHide:true,stdio:'ignore'});
     daemon.on('error',()=>{});daemon.unref();
-    for(let i=0;i<100&&!(await exists(record));i++)await sleep(100);
+    // Cold native ACL verification can be slow on busy Windows hosts.
+    for(let i=0;i<450&&!(await exists(record));i++)await sleep(100);
   }
   if(!(await exists(record)))throw Error('RUNTIME_HOST_UNAVAILABLE');
   await verify(dir,{create:false});

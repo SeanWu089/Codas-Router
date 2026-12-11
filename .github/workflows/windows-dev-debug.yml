@@ -20,7 +20,7 @@ jobs:
         run: |
           npm ci --ignore-scripts --omit=optional
           if ($LASTEXITCODE -ne 0) { throw 'Router dependency installation failed' }
-          node --test clients/windows/runtime/test/runtime-session.test.mjs clients/windows/runtime/test/runtime-bridge-native.test.mjs clients/windows/runtime/test/network-state-acl.test.mjs clients/windows/runtime/test/network-native-integration.test.mjs test/dce-desktop-candidate.test.js
+          node --test --test-concurrency=1 clients/windows/runtime/test/runtime-session.test.mjs clients/windows/runtime/test/runtime-bridge-native.test.mjs clients/windows/runtime/test/network-state-acl.test.mjs clients/windows/runtime/test/network-native-integration.test.mjs test/dce-desktop-candidate.test.js
           if ($LASTEXITCODE -ne 0) { throw 'Native candidate preflight failed' }
   backend-vendor:
     needs: native-acl-gate
@@ -242,7 +242,7 @@ jobs:
         run: |
           & (Join-Path $env:CODAS_NODE_HOME 'npm.cmd') ci --ignore-scripts --omit=optional
           if ($LASTEXITCODE -ne 0) { throw 'Router dependency installation failed' }
-          & (Join-Path $env:CODAS_NODE_HOME 'node.exe') --test clients/windows/runtime/test/runtime-session.test.mjs clients/windows/runtime/test/runtime-bridge-native.test.mjs clients/windows/runtime/test/network-state-acl.test.mjs clients/windows/runtime/test/network-native-integration.test.mjs test/dce-desktop-candidate.test.js
+          & (Join-Path $env:CODAS_NODE_HOME 'node.exe') --test --test-concurrency=1 clients/windows/runtime/test/runtime-session.test.mjs clients/windows/runtime/test/runtime-bridge-native.test.mjs clients/windows/runtime/test/network-state-acl.test.mjs clients/windows/runtime/test/network-native-integration.test.mjs test/dce-desktop-candidate.test.js
           if ($LASTEXITCODE -ne 0) { throw 'Native candidate preflight failed' }
       - name: Build complete Debug bundle
         shell: pwsh
