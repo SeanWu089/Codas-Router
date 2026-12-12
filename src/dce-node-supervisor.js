@@ -8,6 +8,9 @@ import {createHash,timingSafeEqual} from 'node:crypto';
 export function createDceNodeSupervisor({identity,client,replica,floor,localConsent=()=>false,runtimeReady=()=>false,clock=Date.now,renewWithinMs=12000}={}){
   if(client?.nodeId!==identity?.nodeId||!['request'].every(k=>typeof client?.[k]==='function')||!['load','accept'].every(k=>typeof replica?.[k]==='function')||typeof floor?.observe!=='function'||typeof localConsent!=='function'||typeof runtimeReady!=='function')throw Error('DCE supervisor adapters required');
   let claim=null,active=null,busy=false,closed=false;
+  // Only the readable durable-floor implementation can independently
+  // revalidate admission while the lifecycle is checking the same epoch.
+  const concurrentRequestAdmission=typeof floor.load==='function';
   const blocked=reason=>({role:'recovering',reason,mayContend:false,mayServe:false});
   const request=(...args)=>client.request(...args);
   const ready=()=>localConsent()===true&&runtimeReady()===true;
@@ -15,15 +18,20 @@ export function createDceNodeSupervisor({identity,client,replica,floor,localCons
   const coordinates=m=>({networkId:identity.networkId,ownerId:identity.ownerId,revision:m.revision,digest:m.digest});
   const matches=(s,c)=>c&&s.leaderNodeId===identity.nodeId&&s.epoch===c.epoch&&c.ownerId===identity.nodeId&&Number.isSafeInteger(c.expiresAt)&&c.expiresAt>clock();
   const claimShape=c=>c&&c.ownerId===identity.nodeId&&Number.isSafeInteger(c.epoch)&&Number.isSafeInteger(c.expiresAt)&&c.expiresAt>clock()&&typeof c.fencingToken==='string'&&c.fencingToken.length>=32;
+  const canAdmit=()=>!closed&&!!active&&!!claim&&active.epoch===claim.epoch&&ready()&&claim.expiresAt>clock()&&(!busy||concurrentRequestAdmission);
+  const sameLease=(a,b)=>!!a&&!!b&&a.ownerId===b.ownerId&&a.epoch===b.epoch&&a.fencingToken===b.fencingToken;
   async function sync(s){const m=s.pending??s.latest;let ledger;
     try{ledger=await replica.load(m.revision,m.digest);}catch{const packet=await request('fetch-revision');if(!packet||packet.manifest?.revision!==m.revision||packet.manifest?.digest!==m.digest)throw Error('Revision changed during fetch');await replica.accept(packet);ledger=await replica.load(m.revision,m.digest);}
     const manifest=dceLedgerManifest(ledger);if(manifest.networkId!==identity.networkId||manifest.ownerId!==identity.ownerId||manifest.revision!==m.revision||manifest.digest!==m.digest)throw Error('Replica mismatch');
     return {ledger,coords:coordinates(m),eligible:manifest.eligible.includes(identity.nodeId)};
   }
   async function step(){
-    if(closed||busy)return blocked('supervisor-unavailable');busy=true;active=null;
+    if(closed||busy)return blocked('supervisor-unavailable');busy=true;
+    let completed=false;
     try{
+      if(!concurrentRequestAdmission||!canAdmit())active=null;
       let s=await readStatus();if(claim&&!matches(s,claim))claim=null;
+      if(active&&(!claim||s.pending||s.epoch!==active.epoch||s.latest?.revision!==active.revision||s.latest?.digest!==active.digest))active=null;
       let data=await sync(s);
       if(!data.eligible||localConsent()!==true)return {role:'follower',reason:'not-core-eligible',mayContend:false,mayServe:false};
       // sync() has independently verified the exact local replica. An
@@ -56,12 +64,18 @@ export function createDceNodeSupervisor({identity,client,replica,floor,localCons
       let role=classifyDceNode({identity,ledger:data.ledger,status:s,observedEpoch:s.epoch,durableState:true,localConsent:ready(),runtimeReady:ready(),claimVerified:verified,now:clock()});
       if(role.mayContend){if(!ready())return blocked('local-not-ready');const acquired=await request('acquire',{...data.coords,observedEpoch:s.epoch});if(!claimShape(acquired))return blocked('lease-contended');claim=acquired;s=await readStatus();verified=matches(s,claim)&&await request('verify-state',{...data.coords,observedEpoch:s.epoch,claim})===true;role=classifyDceNode({identity,ledger:data.ledger,status:s,observedEpoch:s.epoch,durableState:true,localConsent:ready(),runtimeReady:ready(),claimVerified:verified,now:clock()});}
       if(role.mayServe&&claim.expiresAt-clock()<=renewWithinMs){const renewed=await request('renew',{claim});if(!claimShape(renewed)||renewed.epoch!==claim.epoch||renewed.fencingToken!==claim.fencingToken)return blocked('renewal-refused');claim=renewed;}
-      if(role.mayServe&&ready()&&matches(s,claim)&&!closed){active={...data.coords,epoch:claim.epoch,ledger:data.ledger};return role;}
+      if(role.mayServe&&ready()&&matches(s,claim)&&!closed){
+        // Retain object identity only for the same verified coordinates.
+        // A revision/epoch transition invalidates any outstanding proof.
+        if(!active||active.epoch!==claim.epoch||active.revision!==data.coords.revision||active.digest!==data.coords.digest)active={...data.coords,epoch:claim.epoch,ledger:data.ledger};
+        completed=true;return role;
+      }
       return {...role,mayServe:false};
-    }catch{return blocked('authority-or-state-unavailable');}finally{busy=false;}
+    }catch{return blocked('authority-or-state-unavailable');}finally{if(!completed)active=null;busy=false;}
   }
   async function authorizeRequest(){
-    const snapshot=active,lease=claim;if(closed||busy||!snapshot||!lease||!ready()||lease.expiresAt<=clock())return false;
+    const snapshot=active,lease=claim;if(!canAdmit())return false;
+    const unchanged=()=>canAdmit()&&active===snapshot&&sameLease(claim,lease)&&lease.expiresAt>clock();
     try{
       // A live verify-state atomically checks the exact epoch, manifest,
       // eligibility, pending barrier and lease. Recheck the durable local
@@ -75,14 +89,14 @@ export function createDceNodeSupervisor({identity,client,replica,floor,localCons
       }else{
         const s=await readStatus();exact=!s.pending&&matches(s,lease)&&s.latest.revision===snapshot.revision&&s.latest.digest===snapshot.digest;
       }
-      const ok=exact&&active===snapshot&&claim===lease&&!busy&&!closed&&ready()&&await request('verify-state',{...coordinates(snapshot),observedEpoch:snapshot.epoch,claim:lease})===true;
-      if(ok&&active===snapshot&&claim===lease&&!busy&&!closed&&ready()&&lease.expiresAt>clock())return true;
+      const ok=exact&&unchanged()&&await request('verify-state',{...coordinates(snapshot),observedEpoch:snapshot.epoch,claim:lease})===true;
+      if(ok&&unchanged())return true;
     }catch{}
     // A delayed proof must not invalidate a newer successful recovery.
     if(active===snapshot)active=null;
     return false;
   }
-  return Object.freeze({step,authorizeRequest,async authorizeMember(token){
+  return Object.freeze({step,authorizeRequest,concurrentRequestAdmission,canAdmit,async authorizeMember(token){
     const snapshot=active;if(!snapshot||await authorizeRequest()!==true||active!==snapshot)return {mode:'unavailable'};
     if(typeof token!=='string'||!token||token.length>1024)return {mode:'denied'};
     const hash=createHash('sha256').update(token).digest('base64url');

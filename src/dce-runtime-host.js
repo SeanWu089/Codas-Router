@@ -12,6 +12,8 @@ export async function startDceRuntimeHost({supervisor,acquireGuard,onFence,onRol
   let closed=false,faulted=false,fenceFailed=false,serving=false,epoch=null,pending=null,admission=null,timer=null,stopping=null;
   let generation=0,checkedGeneration=-1,recovery=null;
   let status={role:'recovering',reason:'starting',mayContend:false,mayServe:false};
+  const parallel=supervisor.concurrentRequestAdmission===true&&typeof supervisor.canAdmit==='function';
+  const mayServe=()=>{try{return serving&&!closed&&!faulted&&(parallel?supervisor.canAdmit()===true:!pending);}catch{return false;}};
   function fence(reason){const wasServing=serving;serving=false;epoch=null;if(wasServing){try{onFence(reason);}catch{fenceFailed=true;faulted=true;supervisor.stop();}}}
   function publish(value){
     const allow=!closed&&!faulted&&value?.role==='core'&&value.mayServe===true&&Number.isSafeInteger(value.epoch)&&value.epoch>0;
@@ -61,12 +63,12 @@ export async function startDceRuntimeHost({supervisor,acquireGuard,onFence,onRol
     publish({role:'recovering',reason});
     if(!recovery)recovery=Promise.resolve().then(async()=>{
       while(!closed&&!faulted&&checkedGeneration!==generation)await tick();
-      return {...status,mayServe:serving&&!closed&&!faulted&&!pending};
+      return {...status,mayServe:mayServe()};
     }).finally(()=>{recovery=null;});
     return recovery;
   }
   const host=Object.freeze({
-    tick,trigger,status:()=>({...status,mayServe:serving&&!closed&&!faulted&&!pending}),
+    tick,trigger,status:()=>({...status,mayServe:mayServe()}),
     // One bounded member admission may wait for an in-progress tick. While
     // verifying it, defer the next tick instead of invalidating its snapshot
     // mid-request. Additional concurrent requests fail closed, not queue.
@@ -88,20 +90,23 @@ export async function startDceRuntimeHost({supervisor,acquireGuard,onFence,onRol
       return admission;
     },
     async authorizeRequest(){
-      // A healthy Windows tick can spend seconds checking native ACLs.
-      // Serialize one request behind that check, then verify authority
-      // independently. Do not admit on a cached role or allow a tick to
-      // invalidate the snapshot mid-proof. Additional requests fail closed.
+      // A capable supervisor independently checks the same durable snapshot
+      // and live Witness during a healthy tick. Other adapters retain the
+      // serialized path. Never admit from display role alone.
       if(closed||faulted||!serving||admission)return false;
       const expected=epoch,version=generation,previous=pending;
+      if(parallel&&!mayServe())return false;
       const started=performance.now();let waitMs=0,proofMs=null,accepted=false;
       admission=Promise.resolve().then(async()=>{
-        if(previous)await previous;
+        if(previous&&!parallel)await previous;
         waitMs=Math.round(performance.now()-started);
         if(closed||faulted||!serving||epoch!==expected||version!==generation)return false;
         const proofStarted=performance.now();
-        try{if(await supervisor.authorizeRequest()===true&&!closed&&!faulted&&serving&&epoch===expected&&!pending&&version===generation){accepted=true;return true;}}catch{}finally{proofMs=Math.round(performance.now()-proofStarted);}
+        try{if(await supervisor.authorizeRequest()===true&&!closed&&!faulted&&serving&&epoch===expected&&mayServe()&&version===generation){accepted=true;return true;}}catch{}finally{proofMs=Math.round(performance.now()-proofStarted);}
         if(version!==generation||epoch!==expected||closed||faulted)return false;
+        // Do not let a previously started background tick republish authority
+        // after a newer admission failure. A subsequent tick can revalidate.
+        generation++;
         fence('request-authority-unavailable');status={role:'recovering',reason:'request-authority-unavailable',mayContend:false,mayServe:false};return false;
       }).finally(()=>{admission=null;try{onAdmissionTiming({wait_ms:waitMs,proof_ms:proofMs,total_ms:Math.round(performance.now()-started),accepted});}catch{}});
       return admission;

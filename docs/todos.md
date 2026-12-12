@@ -243,3 +243,10 @@ real deployment identities and addresses in accordance with `SECURITY.md`.
 - [ ] DCE-05/06 — Reconcile historical task journal, target start fencing and receipt reconciliation; reuse authorized legacy routing and target-local DevSpace adapter. Keep remote execution denial until all target-start and scope checks are enforced. Verify physical Mac/Windows cross-target execution and failover.
 - [ ] DCE-07/08 — Measure Windows native ACL costs, reconcile shared and packaged runtime revisions, preserve accepted UI. DCE-09 DevSpace is profiling only.
 - [ ] DCE-A01–A06 — All formal product acceptance remains pending. Do not push, compile on GitHub or deploy without owner confirmation.
+
+### Second implementation checkpoint
+
+- [x] Shared-source healthy tick/foreground admission decoupling with exact local floor, fresh Witness proof, same-token renewal continuity and generation fencing. Six new focused regressions and 100-sample synthetic scheduler A/B per arm; no deployment.
+- [ ] DCE-02 remaining: reconcile and validate actual Mac/Windows packaged runtimes, native ACL timing, and parallel member/foreground capacity if required. Existing bounded admission behavior remains unchanged.
+- [ ] DCE-03/04 remaining: bind incoming WSS route coordinates to final proof before consolidating its redundant status read. Keep final OAuth revocation and local scope checks, then measure all stages with live comparable calls.
+- [ ] DCE-05/06 remaining: integrate target-side start fencing and durable receipts before restoring remote execution. All physical and public latency acceptance gates remain pending.
