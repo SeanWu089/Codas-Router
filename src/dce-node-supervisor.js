@@ -62,7 +62,20 @@ export function createDceNodeSupervisor({identity,client,replica,floor,localCons
   }
   async function authorizeRequest(){
     const snapshot=active,lease=claim;if(closed||busy||!snapshot||!lease||!ready()||lease.expiresAt<=clock())return false;
-    try{const s=await readStatus();const ok=!s.pending&&matches(s,lease)&&s.latest.revision===snapshot.revision&&s.latest.digest===snapshot.digest&&await request('verify-state',{...coordinates(snapshot),observedEpoch:snapshot.epoch,claim:lease})===true;
+    try{
+      // A live verify-state atomically checks the exact epoch, manifest,
+      // eligibility, pending barrier and lease. Recheck the durable local
+      // floor (including native storage permissions) before that proof;
+      // do not add a redundant cloud status round trip on steady admission.
+      // Adapters lacking a readable floor retain the original safety path.
+      let exact=false;
+      if(typeof floor.load==='function'){
+        const local=await floor.load();
+        exact=local?.networkId===identity.networkId&&local.ownerId===identity.ownerId&&local.nodeId===identity.nodeId&&local.epoch===snapshot.epoch&&local.revision===snapshot.revision&&local.digest===snapshot.digest;
+      }else{
+        const s=await readStatus();exact=!s.pending&&matches(s,lease)&&s.latest.revision===snapshot.revision&&s.latest.digest===snapshot.digest;
+      }
+      const ok=exact&&active===snapshot&&claim===lease&&!busy&&!closed&&ready()&&await request('verify-state',{...coordinates(snapshot),observedEpoch:snapshot.epoch,claim:lease})===true;
       if(ok&&active===snapshot&&claim===lease&&!busy&&!closed&&ready()&&lease.expiresAt>clock())return true;
     }catch{}
     // A delayed proof must not invalidate a newer successful recovery.

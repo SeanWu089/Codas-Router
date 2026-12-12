@@ -22,3 +22,15 @@ test('wake invalidates a waiting request instead of admitting it into a new gene
   block=true;const tick=host.tick();await Promise.resolve();const admission=host.authorizeRequest();const recovery=host.trigger('wake');block=false;releaseTick();await tick;
   assert.equal(await admission,false);await recovery;assert.equal(checks,0);assert.equal(await host.authorizeRequest(),true);
 });
+
+test('queued healthy tick cannot invalidate the just-admitted response; timing contains only numeric stages',async t=>{
+  let releaseProof,proofStarted,steps=0;const timings=[];
+  const started=new Promise(r=>proofStarted=r);
+  const supervisor={async step(){steps++;return {role:'core',mayServe:true,epoch:1};},async authorizeRequest(){proofStarted();await new Promise(r=>releaseProof=r);return true;},stop(){}};
+  const host=await startDceRuntimeHost({supervisor,acquireGuard:async()=>async()=>{},onFence:()=>{},onAdmissionTiming:v=>timings.push(v),intervalMs:5000});t.after(()=>host.stop());
+  const admission=host.authorizeRequest();await started;const tick=host.tick();releaseProof();
+  assert.equal(await admission,true);assert.equal(host.status().mayServe,true);assert.equal(steps,1);
+  await tick;assert.equal(steps,2);assert.equal(host.status().mayServe,true);
+  assert.equal(timings.length,1);assert.deepEqual(Object.keys(timings[0]).sort(),['accepted','proof_ms','total_ms','wait_ms']);
+  assert.equal(timings[0].accepted,true);for(const k of ['proof_ms','total_ms','wait_ms'])assert.ok(Number.isFinite(timings[0][k])&&timings[0][k]>=0);
+});

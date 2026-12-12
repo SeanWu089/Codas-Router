@@ -234,3 +234,12 @@ real deployment identities and addresses in accordance with `SECURITY.md`.
 
 - [x] Physical macOS offline to Windows Core takeover and actual scoped ChatGPT workspace read (owner confirmed).
 - [ ] Owner rejoin without preemption, crash/reboot recovery, remaining production cutover gates.
+
+## 2026-12-12 — DCE steady-path optimization checkpoint
+
+- [x] Source-level slice: deferred healthy tick, admission timing, single online atomic proof with verified local floor; 15 focused and 201 full-suite passes (4 skips). No install or cloud deployment.
+- [ ] DCE-01/A02 — Complete matched live baseline and candidate measurements, at least 100 calls per scenario, per-stage timing and gateway/packaged-runtime provenance. Current two-call Connector sample is not acceptance.
+- [ ] DCE-02/03/04 — Decouple healthy background tick from foreground admission while preserving generation, revocation and final live proof. Inspect WSS route binding and repeated OAuth checks; consolidate only equivalent checks. Test renewals, contention, concurrency and failures.
+- [ ] DCE-05/06 — Reconcile historical task journal, target start fencing and receipt reconciliation; reuse authorized legacy routing and target-local DevSpace adapter. Keep remote execution denial until all target-start and scope checks are enforced. Verify physical Mac/Windows cross-target execution and failover.
+- [ ] DCE-07/08 — Measure Windows native ACL costs, reconcile shared and packaged runtime revisions, preserve accepted UI. DCE-09 DevSpace is profiling only.
+- [ ] DCE-A01–A06 — All formal product acceptance remains pending. Do not push, compile on GitHub or deploy without owner confirmation.

@@ -31,7 +31,7 @@ export async function startDceRouterService({identity,supervisor,config,runtime,
     // Reserve the actual dispatch listener before contending. A failed bind
     // must never acquire an otherwise unusable leadership lease.
     await new Promise((resolve,reject)=>{server.once('error',reject);server.listen(config.listenPort,'127.0.0.1',()=>{server.removeListener('error',reject);resolve();});});
-    host=await startDceRuntimeHost({supervisor,intervalMs,acquireGuard:()=>acquireDceNativeGuard(identity),onFence:fence});
+    host=await startDceRuntimeHost({supervisor,intervalMs,acquireGuard:()=>acquireDceNativeGuard(identity),onFence:fence,onAdmissionTiming:timing=>console.log(JSON.stringify({event:'dce-admission-timing',...timing}))});
   } catch(e) {
     closed=true;fence();await host?.stop();await new Promise(resolve=>server.close(resolve));throw e;
   }

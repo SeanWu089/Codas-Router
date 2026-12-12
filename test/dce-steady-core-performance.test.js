@@ -6,12 +6,12 @@ import {createDceElectionState,applyDceElectionAction} from '../src/dce-election
 import {dceLedgerManifest} from '../src/dce-membership-ledger.js';
 import {createDceNodeSupervisor} from '../src/dce-node-supervisor.js';
 
-function fixture(){
+function fixture({readableFloor=false}={}){
   const net=newNetworkIdentity(),id=net.coreNodeId,other=newNodeId();
   const identity={networkId:net.networkId,ownerId:net.ownerId,nodeId:id};
   const ledger={version:2,networkId:net.networkId,ownerId:net.ownerId,revision:1,nodes:[id,other].map((nodeId,i)=>({nodeId,label:'Fixture '+i,platform:i?'win32':'darwin',credentialHash:randomBytes(32).toString('base64url'),coreAllowed:true,revoked:false}))};
   let state=createDceElectionState({ledger,domain:'https://fixture.example.test'}),now=1000000,claim,afterLoad,observations=0,ready=true,consent=true;
-  const calls=[],hash=v=>createHash('sha256').update(v).digest('hex');
+  const calls=[],hash=v=>createHash('sha256').update(v).digest('hex');let floorState,failFloor=false;
   function request(actor,action,payload={},extra={}){
     const token=randomBytes(32).toString('hex');
     const r=applyDceElectionAction({state,actor,action,payload,now,newToken:token,newTokenHash:hash(token),presentedTokenHash:payload.claim?hash(payload.claim.fencingToken):undefined,...extra});
@@ -19,9 +19,22 @@ function fixture(){
   }
   const supervisor=createDceNodeSupervisor({identity,clock:()=>now,localConsent:()=>consent,runtimeReady:()=>ready,
     client:{nodeId:id,async request(action,payload){calls.push(action);return request(id,action,payload);}},
-    floor:{async observe(){observations++;}},replica:{async load(){afterLoad?.();return ledger;},async accept(){throw Error('unexpected replica update');}}});
-  return {supervisor,calls,get observations(){return observations;},setReady(v){ready=v;},setConsent(v){consent=v;},advance(ms){now+=ms;},race(fn){afterLoad=fn;},beginRevision(){const manifest=dceLedgerManifest(ledger);assert.equal(request(id,'begin-revision',{networkId:identity.networkId,ownerId:identity.ownerId,revision:1,digest:manifest.digest,claim},{approvedManifest:dceLedgerManifest({...ledger,revision:2})}),true);},replaceCore(){now+=31000;const m=dceLedgerManifest(ledger);const coords={networkId:identity.networkId,ownerId:identity.ownerId,revision:m.revision,digest:m.digest};assert.equal(request(other,'ack',{...coords,durable:true}),true);assert.equal(request(other,'acquire',{...coords,observedEpoch:state.authority.epoch}).ownerId,other);}};
+    floor:{async observe(s){observations++;floorState={...identity,epoch:s.epoch,revision:s.latest.revision,digest:s.latest.digest};},...(readableFloor?{async load(){if(failFloor)throw Error('private storage unavailable');return floorState;}}:{})},replica:{async load(){afterLoad?.();return ledger;},async accept(){throw Error('unexpected replica update');}}});
+  return {supervisor,calls,get observations(){return observations;},breakFloor(){failFloor=true;},setFloorEpoch(epoch){floorState={...floorState,epoch};},setReady(v){ready=v;},setConsent(v){consent=v;},advance(ms){now+=ms;},race(fn){afterLoad=fn;},beginRevision(){const manifest=dceLedgerManifest(ledger);assert.equal(request(id,'begin-revision',{networkId:identity.networkId,ownerId:identity.ownerId,revision:1,digest:manifest.digest,claim},{approvedManifest:dceLedgerManifest({...ledger,revision:2})}),true);},replaceCore(){now+=31000;const m=dceLedgerManifest(ledger);const coords={networkId:identity.networkId,ownerId:identity.ownerId,revision:m.revision,digest:m.digest};assert.equal(request(other,'ack',{...coords,durable:true}),true);assert.equal(request(other,'acquire',{...coords,observedEpoch:state.authority.epoch}).ownerId,other);}};
 }
+
+test('readable durable floor admits steady Core with one fresh atomic Witness proof',async()=>{
+  const f=fixture({readableFloor:true});assert.equal((await f.supervisor.step()).role,'core');f.calls.length=0;
+  assert.equal(await f.supervisor.authorizeRequest(),true);assert.deepEqual(f.calls,['verify-state']);
+  f.beginRevision();f.calls.length=0;assert.equal(await f.supervisor.authorizeRequest(),false);assert.deepEqual(f.calls,['verify-state']);
+});
+
+test('readable floor fast path denies changed or inaccessible local state before online proof',async()=>{
+  for(const corrupt of [f=>f.setFloorEpoch(2),f=>f.breakFloor()]){
+    const f=fixture({readableFloor:true});assert.equal((await f.supervisor.step()).role,'core');f.calls.length=0;
+    corrupt(f);assert.equal(await f.supervisor.authorizeRequest(),false);assert.deepEqual(f.calls,[]);
+  }
+});
 
 test('steady Core removes one status round trip and observation while keeping fresh request admission and renewal',async()=>{
   const f=fixture();assert.equal((await f.supervisor.step()).role,'core');

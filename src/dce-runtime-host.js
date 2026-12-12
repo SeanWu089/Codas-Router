@@ -2,12 +2,12 @@
 // supplies its native single-instance guard and synchronous stream fencing.
 // This module never opens a public endpoint, enables execution or installs
 // a service. It must not be used as a cached authorization decision.
-export async function startDceRuntimeHost({supervisor,acquireGuard,onFence,onRole=()=>{},intervalMs=1500,jitterMs=Math.min(250,intervalMs),clock=Date.now,random=Math.random}={}){
+export async function startDceRuntimeHost({supervisor,acquireGuard,onFence,onRole=()=>{},onAdmissionTiming=()=>{},intervalMs=1500,jitterMs=Math.min(250,intervalMs),clock=Date.now,random=Math.random}={}){
   if(!supervisor||!['step','authorizeRequest','stop'].every(k=>typeof supervisor[k]==='function')||
       typeof acquireGuard!=='function'||typeof onFence!=='function'||typeof onRole!=='function'||
       !Number.isSafeInteger(intervalMs)||intervalMs<100||intervalMs>5000||
       !Number.isSafeInteger(jitterMs)||jitterMs<0||jitterMs>intervalMs||
-      typeof clock!=='function'||typeof random!=='function')throw Error('Explicit DCE host guard and fencing adapters required');
+      typeof clock!=='function'||typeof random!=='function'||typeof onAdmissionTiming!=='function')throw Error('Explicit DCE host guard and fencing adapters required');
   const release=await acquireGuard();if(typeof release!=='function')throw Error('DCE host guard not acquired');
   let closed=false,faulted=false,fenceFailed=false,serving=false,epoch=null,pending=null,admission=null,timer=null,stopping=null;
   let generation=0,checkedGeneration=-1,recovery=null;
@@ -37,7 +37,10 @@ export async function startDceRuntimeHost({supervisor,acquireGuard,onFence,onRol
   function tick(){
     if(closed||faulted)return Promise.resolve({...status,mayServe:false});
     if(pending)return pending;
-    if(admission)return admission.then(()=>tick(),()=>tick());
+    if(admission){
+      const resume=()=>new Promise(resolve=>setImmediate(resolve)).then(tick);
+      return admission.then(resume,resume);
+    }
     if(timer){clearTimeout(timer);timer=null;}
     const version=generation;
     pending=Promise.resolve().then(async()=>{
@@ -91,13 +94,16 @@ export async function startDceRuntimeHost({supervisor,acquireGuard,onFence,onRol
       // invalidate the snapshot mid-proof. Additional requests fail closed.
       if(closed||faulted||!serving||admission)return false;
       const expected=epoch,version=generation,previous=pending;
+      const started=performance.now();let waitMs=0,proofMs=null,accepted=false;
       admission=Promise.resolve().then(async()=>{
         if(previous)await previous;
+        waitMs=Math.round(performance.now()-started);
         if(closed||faulted||!serving||epoch!==expected||version!==generation)return false;
-        try{if(await supervisor.authorizeRequest()===true&&!closed&&!faulted&&serving&&epoch===expected&&!pending&&version===generation)return true;}catch{}
+        const proofStarted=performance.now();
+        try{if(await supervisor.authorizeRequest()===true&&!closed&&!faulted&&serving&&epoch===expected&&!pending&&version===generation){accepted=true;return true;}}catch{}finally{proofMs=Math.round(performance.now()-proofStarted);}
         if(version!==generation||epoch!==expected||closed||faulted)return false;
         fence('request-authority-unavailable');status={role:'recovering',reason:'request-authority-unavailable',mayContend:false,mayServe:false};return false;
-      }).finally(()=>{admission=null;});
+      }).finally(()=>{admission=null;try{onAdmissionTiming({wait_ms:waitMs,proof_ms:proofMs,total_ms:Math.round(performance.now()-started),accepted});}catch{}});
       return admission;
     },
     stop(){
