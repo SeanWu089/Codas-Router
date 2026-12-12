@@ -37,6 +37,7 @@ class MacServiceModel extends AgentModel {
   MacServiceModel() : super(loadLocalProfile: false);
   final runtime =
       '${File(Platform.resolvedExecutable).parent.parent.path}/Resources/CodasRuntime';
+  int workspaceUntil = 0;
   bool _running = false;
   bool _busy = false;
   Timer? _timer;
@@ -79,7 +80,7 @@ class MacServiceModel extends AgentModel {
       final result = await Process.run('$runtime/bin/node', [
         '$runtime/controller.mjs',
         ...arguments,
-      ]).timeout(const Duration(seconds: 22));
+      ]).timeout(Duration(seconds: arguments.first == 'approve-local' ? 110 : 22));
       final data =
           jsonDecode(result.stdout.toString().trim()) as Map<String, dynamic>;
       if (result.exitCode != 0) {
@@ -88,6 +89,7 @@ class MacServiceModel extends AgentModel {
       }
       error = '';
       paired = data['configured'] == true;
+      workspaceUntil = (data['workspaceUntil'] as int?) ?? 0;
       _running = data['enabled'] == true;
       final online = data['connected'] == true;
       phase = !_running
@@ -208,8 +210,10 @@ Widget effectiveScope(MacServiceModel model) => ListenableBuilder(
         ),
       ),
       const SizedBox(height: 7),
-      const Text(
-        '当前 DCE 验收权限仅支持测试文件读取。新申请未批准前不生效。',
+      Text(
+        model._running && model.workspaceUntil > DateTime.now().millisecondsSinceEpoch
+            ? '本机执行权限截止 ${DateTime.fromMillisecondsSinceEpoch(model.workspaceUntil).toString().substring(0, 16)}。停止服务可提前结束。'
+            : '默认仅允许读取测试文件。临时执行权限只适用于已登记目录。',
         style: TextStyle(fontSize: 11, color: muted, height: 1.4),
       ),
     ],
@@ -256,6 +260,23 @@ class _WorkDirectoriesState extends State<WorkDirectories> {
         onPressed: saving ? null : save,
         child: const Text('保存目录申请'),
       ),
+      if (!widget.model._running && widget.model.approvedRoots.isNotEmpty)
+        OutlinedButton(
+          onPressed: saving ? null : () async {
+            setState(() => saving = true);
+            final ok = await widget.model.control(['approve-local']);
+            if (!mounted) return;
+            setState(() {
+              saving = false;
+              message = ok ? '正在启动，请核对上方授权截止时间。' : switch (widget.model.error) {
+                'DCE_OWNER_CONSENT_REQUIRED' => '未完成本机验证，未授权。',
+                'DCE_OWNER_SIGNER_MISMATCH' => '本机签名身份与网络不匹配。',
+                _ => '未能启用，请检查本机签名身份和服务状态。',
+              };
+            });
+          },
+          child: const Text('验证并启动本机执行 · 1 小时'),
+        ),
       if (message.isNotEmpty)
         Padding(
           padding: const EdgeInsets.only(top: 9),

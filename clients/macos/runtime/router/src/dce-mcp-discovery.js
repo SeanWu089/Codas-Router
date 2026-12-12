@@ -16,7 +16,7 @@ export function isModernMcp(payload,headers){return payload?.method==='server/di
 
 // Match the running DevSpace 2026-era contract at the public boundary. Only
 // the four existing scoped tools can cross into the legacy fenced Router.
-export function prepareModernMcp(payload,headers){
+export function prepareModernMcp(payload,headers,profile){
   const error=(status,code,message)=>({response:rpcError(payload,status,code,message)});
   const invalid=()=>error(400,-32602,'Invalid parameters');
   if(!object(payload)||payload.jsonrpc!=='2.0'||!validId(payload.id)||!object(payload.params)||typeof payload.method!=='string')return error(400,-32600,'Invalid request');
@@ -26,11 +26,11 @@ export function prepareModernMcp(payload,headers){
   if(!object(meta[prefix+'clientCapabilities']))return invalid();
   const client=meta[prefix+'clientInfo'];if(client!==undefined&&(!object(client)||typeof client.name!=='string'||typeof client.version!=='string'))return invalid();
   if(payload.method==='server/discover')return Object.keys(params).length?invalid():{response:reply(payload,{supportedVersions:[version],capabilities:{tools:{listChanged:false}},instructions,...cache})};
-  if(payload.method==='tools/list')return Object.keys(params).some(k=>k!=='cursor')||params.cursor!=null?invalid():{response:reply(payload,{tools:dceAcceptanceTools().sort((a,b)=>a.name<b.name?-1:a.name>b.name?1:0),...cache})};
+  if(payload.method==='tools/list')return Object.keys(params).some(k=>k!=='cursor')||params.cursor!=null?invalid():{response:reply(payload,{tools:dceAcceptanceTools(profile).sort((a,b)=>a.name<b.name?-1:a.name>b.name?1:0),...cache})};
   // No events, resources, subscriptions or ping in the modern tools-only
   // surface. Match the working DevSpace's 404/-32601, not an auth failure.
   if(payload.method!=='tools/call')return error(404,-32601,'Method not found');
-  if(typeof params.name!=='string'||!dceAcceptanceTools().some(t=>t.name===params.name))return invalid();
+  if(typeof params.name!=='string'||!dceAcceptanceTools(profile).some(t=>t.name===params.name))return invalid();
   if(headers.get('mcp-name')!==params.name)return error(400,-32020,'Mcp-Name does not match tool name');
   if(Object.keys(params).some(k=>!['name','arguments'].includes(k))||params.arguments!==undefined&&!object(params.arguments))return invalid();
   const legacy={jsonrpc:'2.0',id:payload.id,method:'tools/call',params};
@@ -54,7 +54,7 @@ export async function modernMcpResponse(payload,response){
 // intentionally discoverable without an OAuth token (tool-level OAuth).
 // In particular tools/call (including codas_dce_status) must still travel to
 // the elected Core and pass its independent authorization and lease checks.
-export function dceDiscoveryResponse(payload){
+export function dceDiscoveryResponse(payload,profile){
   if(!payload||Array.isArray(payload)||payload.jsonrpc!=='2.0')return null;
   const headers={'cache-control':'no-store'};
   if(payload.method==='notifications/initialized'&&!Object.hasOwn(payload,'id'))return new Response(null,{status:202,headers});
@@ -68,14 +68,14 @@ export function dceDiscoveryResponse(payload){
     const protocolVersion=supported.includes(payload.params.protocolVersion)?payload.params.protocolVersion:'2025-11-25';
     return reply({protocolVersion,capabilities:{tools:{listChanged:false}},serverInfo:{name:'codas-dce',version:'1.0.0'},instructions:'DCE tools are discoverable independently of Core availability. Actual tool execution requires an online elected Core.'});
   }
-  if(payload.method==='tools/list')return payload.params?.cursor!=null?error('Invalid cursor'):reply({tools:dceAcceptanceTools()});
+  if(payload.method==='tools/list')return payload.params?.cursor!=null?error('Invalid cursor'):reply({tools:dceAcceptanceTools(profile)});
   return reply({});
 }
 
 // Provide a tool-level OAuth challenge for recognized calls, without
 // executing anything. Other unauthenticated RPC methods retain HTTP 401.
-export function dceToolAuthResponse(payload,challenge,invalid=false,modern=false){
-  if(payload?.jsonrpc!=='2.0'||payload.method!=='tools/call'||(typeof payload.id!=='string'&&!Number.isSafeInteger(payload.id))||!dceAcceptanceTools().some(t=>t.name===payload.params?.name))return null;
+export function dceToolAuthResponse(payload,challenge,invalid=false,modern=false,profile){
+  if(payload?.jsonrpc!=='2.0'||payload.method!=='tools/call'||(typeof payload.id!=='string'&&!Number.isSafeInteger(payload.id))||!dceAcceptanceTools(profile).some(t=>t.name===payload.params?.name))return null;
   const result={isError:true,content:[{type:'text',text:'Authentication required. Connect Codas DCE to run this tool.'}],_meta:{'mcp/www_authenticate':[challenge]}};
   return Response.json({jsonrpc:'2.0',id:payload.id,result:modern?modernResult(result):result},{status:invalid?401:200,headers:{'cache-control':'no-store',...(invalid?{'www-authenticate':challenge}:{})}});
 }

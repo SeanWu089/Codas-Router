@@ -1,3 +1,6 @@
+import {DCE_WORKSPACE_PROFILE} from './dce-workspace-tools.js';
+import {createDceWorkspaceToolPolicy} from './dce-workspace-tool-policy.js';
+import {verifyWorkspaceGrant} from './dce-workspace-grant.js';
 import path from 'node:path';
 import {lstat,readFile,realpath} from 'node:fs/promises';
 import {createDcePrivateStorage} from './dce-private-storage.js';
@@ -59,6 +62,7 @@ export async function startDceDesktopCandidate({directory,verifyPrivateDirectory
   // A shared issuer grant is not permission to expand the previously
   // approved local workspace scope. Require an explicit native profile.
   let roots=localRouter?.roots;
+  let workspaceGrant=null;
   if(sharedWss){
     if(!Array.isArray(c.executionRoots)||!c.executionRoots.length||c.executionRoots.length>16||!c.executionRoots.every(r=>typeof r==='string'&&path.isAbsolute(r)))throw Error('Explicit shared WSS execution roots required');
     const allowed=await Promise.all(roots.map(r=>realpath(r)));
@@ -66,12 +70,23 @@ export async function startDceDesktopCandidate({directory,verifyPrivateDirectory
     const inside=(root,target)=>{const relative=path.relative(root,target);return relative===''||!path.isAbsolute(relative)&&relative!=='..'&&!relative.startsWith('..'+path.sep);};
     if(!canonical.every(r=>allowed.some(a=>inside(a,r))))throw Error('Shared WSS root outside local authorization');
     roots=[...new Set(canonical)];
+    if(localRouter.workspaceToolProfile===DCE_WORKSPACE_PROFILE){
+      workspaceGrant=await verifyWorkspaceGrant({grant:localRouter.workspaceGrant,identity,issuer:c.publicIssuer,ownerPublicKey,localRoots:localRouter.roots,clock});
+      roots=[...workspaceGrant.roots];
+    }
+
   }
   const client=createDceHttpClient({endpoint,nodeId,secret:authToken,fetchFn,allowLoopbackHttp});
   const floor=await openDceObservationFloor({directory,identity,verifyPrivateDirectory});
   const replica=createDceLocalReplica({directory,identity,ownerPublicKey,localPrivateKey:privateKey,verifyPrivateDirectory});
   let enabled=true,backendReady=!execution,transportReady=!sharedWss,transport;
   const consent=()=>enabled&&(!execution||localRouter.hasConsent()===true);
+  // A new native foreground session must explicitly choose this capability.
+  // Existing fixture-only clients and their provisioned roots are unchanged.
+  const workspacePolicy=workspaceGrant
+    ?await createDceWorkspaceToolPolicy({profile:DCE_WORKSPACE_PROFILE,nodeId,roots,active:()=>consent()&&workspaceGrant.expiresAt>clock(),authorizeNative:localRouter.authorizePayload})
+    :null;
+
   const fixtureReady=async root=>{
     const marker=path.join(root,'marker.txt');
     const file=await lstat(marker);
@@ -81,7 +96,7 @@ export async function startDceDesktopCandidate({directory,verifyPrivateDirectory
   const checkBackend=async()=>{
     if(!consent()||!transportReady)return backendReady=false;
     try{
-      const intact=!sharedWss||(await Promise.all(roots.map(fixtureReady))).every(Boolean);
+      const intact=!sharedWss||(await Promise.all(roots.map(workspacePolicy?async root=>(await lstat(root)).isDirectory()&&await realpath(root)===root:fixtureReady))).every(Boolean);
       return backendReady=intact&&await localRouter.checkBackend()===true&&consent()&&transportReady;
     }catch{return backendReady=false;}
   };
@@ -99,17 +114,20 @@ export async function startDceDesktopCandidate({directory,verifyPrivateDirectory
     const authorizePayload=async payload=>{
       if(!consent()||!transportReady)return false;
       if(sharedWss){
+        if(workspacePolicy&&payload?.jsonrpc==='2.0'&&payload.method==='tools/list'&&
+          !Array.isArray(payload)&&(!payload.params||Object.keys(payload.params).every(k=>k==='cursor')&&payload.params.cursor==null))return true;
         if(payload?.jsonrpc!=='2.0'||payload.method!=='tools/call'||Array.isArray(payload)||!payload.params||Object.keys(payload.params).some(k=>!['name','arguments'].includes(k)))return false;
         const {name,arguments:args={}}=payload.params;
         if(!args||typeof args!=='object'||Array.isArray(args))return false;
         if(name==='codas_dce_status'||name==='codassol_list_devices'){if(Object.keys(args).length)return false;}
+        else if(workspacePolicy)return workspacePolicy.authorize(payload);
         else if(name==='open_workspace'){if(!roots.includes(args.path)||Object.keys(args).some(k=>!['path','mode','device_id'].includes(k))||args.mode!==undefined&&args.mode!=='checkout'||args.device_id!==undefined&&args.device_id!==nodeId)return false;if(await realpath(args.path).catch(()=>null)!==args.path)return false;}
         else if(name==='read'){if(typeof args.workspace_id!=='string'||!args.workspace_id||args.path!=='marker.txt'||Object.keys(args).some(k=>!['workspace_id','path'].includes(k)))return false;}
         else return false;
       }
       return typeof localRouter.authorizePayload==='function'&&await localRouter.authorizePayload(payload)===true;
     };
-    service=await startDceRouterService({identity,supervisor,runtime,checkBackend,...(sharedWss?{acceptance:{issuer:c.publicIssuer,transport:'WSS',label}}:{}),config:{listenHost:'127.0.0.1',listenPort:port,backendHost:'127.0.0.1',backendPort:localRouter.backendPort,backendTimeoutMs:15000,...publicConfig,...(typeof localRouter.authorizePayload==='function'?{dceAuthorizePayload:authorizePayload}:{})},intervalMs:1000});
+    service=await startDceRouterService({identity,supervisor,runtime,checkBackend,...(sharedWss?{acceptance:{issuer:c.publicIssuer,transport:'WSS',label}}:{}),config:{listenHost:'127.0.0.1',listenPort:port,backendHost:'127.0.0.1',backendPort:localRouter.backendPort,backendTimeoutMs:15000,...publicConfig,...(workspacePolicy?{dceWorkspaceToolProfile:DCE_WORKSPACE_PROFILE,dceObserveWorkspaceResult:workspacePolicy.observe}:{}),...(typeof localRouter.authorizePayload==='function'?{dceAuthorizePayload:authorizePayload}:{})},intervalMs:1000});
     if(sharedWss){
       try{transport=connectWss({issuer:c.publicIssuer,nodeId,secret:authToken,service,client,active:consent,proxy:localRouter.proxy,clock,onState:state=>{
         const connected=state==='connected';if(transportReady===connected)return;

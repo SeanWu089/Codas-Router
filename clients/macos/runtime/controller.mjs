@@ -1,3 +1,7 @@
+import {publishNewPrivateFile} from './router/src/network-identity.js';
+import {approveLocal,checkLaunch,consumeLaunch} from './owner-session.mjs';
+import {unlink} from 'node:fs/promises';
+import {DCE_WORKSPACE_PROFILE} from './router/src/dce-workspace-tools.js';
 import { spawnSync } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
 import { lstat, mkdir, readFile, realpath, rename, writeFile } from 'node:fs/promises';
@@ -146,11 +150,39 @@ async function renamePlist(settings) {
   await rename(temporary,plist);
 }
 
+const ticket=path.join(root,'owner-launch.json');
+async function approveAndStart(){
+  if(loaded())throw Error('STOP_BEFORE_AUTH');
+  const settings=await json(configFile);
+  const {profile,raw,storage}=await readProfile(settings.state);
+  const ownerFile=path.join(settings.state,'network.json');
+  await storage.checkFile(ownerFile,1048576);
+  const grant=await approveLocal({profile,
+    unchanged:async()=>!loaded()&&(await json(configFile)).state===settings.state&&(await readProfile(settings.state)).raw===raw,
+    readOwner:async()=>{await storage.checkFile(ownerFile,1048576);return json(ownerFile);},
+    confirm:async r=>spawnSync(path.join(path.dirname(controller),'bin','ConfirmOwner'),
+      [r.issuer,r.nodeId,r.roots[0],new Date(r.expiresAt).toLocaleString('zh-CN')],{stdio:'ignore',timeout:90000}).status===0
+  });
+  await checkLaunch(grant,profile);
+  await publishNewPrivateFile(ticket,grant);
+  try{await start();}catch(error){await unlink(ticket).catch(()=>{});throw error;}
+}
 async function serve() {
   const settings=await json(configFile);
   plainProxy(settings.proxy);
   if (process.env.NODE_USE_ENV_PROXY!=='1' || process.env.HTTPS_PROXY!==settings.proxy) throw Error('PROXY_INVALID');
   const {file,raw,profile,enrollment,fixture,storage}=await readProfile(settings.state);
+  let workspaceSession,workspaceUntil;
+  if(await exists(ticket)){
+    const used=ticket+'.'+randomUUID();
+    await rename(ticket,used);
+    try {
+      await createDcePrivateStorage({directory:root}).checkFile(used,32768);
+      const grant=await json(used);
+      workspaceUntil=await consumeLaunch(root,grant,profile);
+      workspaceSession=grant;
+    } finally {await unlink(used);}
+  }
   const identity={networkId:profile.networkId,ownerId:profile.ownerId,nodeId:profile.nodeId};
   const client=createDceHttpClient({endpoint:profile.endpoint,nodeId:profile.nodeId,secret:enrollment.authToken,timeoutMs:6000});
   const replica=createDceLocalReplica({directory:settings.state,identity,
@@ -170,6 +202,7 @@ async function serve() {
     const oauth=new DevSpaceLocalOAuth({baseUrl:'http://127.0.0.1:'+backendPort,ownerTokenPath:backend.authFile,
       fetchFn:(url,options)=>fetch(url,{redirect:'error',...options,signal:AbortSignal.timeout(5000)})});
     candidate=await startDceDesktopCandidate({directory:settings.state,localRouter:{
+      ...(workspaceSession ? {workspaceGrant:workspaceSession,workspaceToolProfile:DCE_WORKSPACE_PROFILE} : {}),
       label:'Mac',roots:[fixture],backendPort,proxy:settings.proxy,hasConsent:()=>running,
       async checkBackend(){
         await storage.checkFile(file,32768);
@@ -201,7 +234,7 @@ async function serve() {
             view={version:1,localId:identity.nodeId,coreId,epoch:state.epoch,pending:Boolean(state.pending),devices};
           }catch{}
         }
-        if (running) await writeState(statusFile,{seen:Date.now(),connected:link.transportConnected,role:link.coreRole,view});
+        if (running) await writeState(statusFile,{workspaceUntil,seen:Date.now(),connected:link.transportConnected,role:link.coreRole,view});
       }finally {busy=false;}
     };
     timer=setInterval(()=>{void publish().catch(()=>{});},3000);
@@ -274,10 +307,13 @@ async function main() {
   } else if (op==='start') {
     await start();
   } else if (op==='stop') {
+    if(await exists(ticket))await unlink(ticket);
     if (await ownedPlist()) {
       if (!launchctl('disable',job)) throw Error('LAUNCH_AGENT_STOP_FAILED');
       if (loaded()&&!launchctl('bootout',job)) throw Error('LAUNCH_AGENT_STOP_FAILED');
     }
+  } else if (op==='approve-local') {
+    await approveAndStart();
   } else if (op==='serve') {
     await serve();
     return;
@@ -288,7 +324,7 @@ async function main() {
   const enabled=await ownedPlist()&&loaded();
   const value=enabled&&await exists(statusFile)?await json(statusFile):{};
   const fresh=typeof value.seen==='number'&&Date.now()-value.seen<15000;
-  print({configured,enabled,connected:fresh&&value.connected===true,role:fresh?value.role:undefined,
+  print({configured,enabled,workspaceUntil:fresh?value.workspaceUntil:undefined,connected:fresh&&value.connected===true,role:fresh?value.role:undefined,
     view:fresh?value.view:undefined,...await configurationStatus()});
 }
 
