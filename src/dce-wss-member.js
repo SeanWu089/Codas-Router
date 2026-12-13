@@ -24,15 +24,16 @@ export function startDceWssMember({issuer,nodeId,secret,service,client,active,pr
       const controller=new AbortController();job={ws,controller};const timer=setTimeout(()=>controller.abort(),Math.max(1,msg.deadline-clock()));
       try{
         const body=decodeWssBody(msg.body),headers=safeHeaders(msg.headers,'request');
-        const statusStarted=performance.now();
-        let state;try{state=await client.request('status');}finally{statusMs=Math.round(performance.now()-statusStarted);}
+        const boundDispatch=typeof service.dispatchRouted==='function';
+        let state;
+        if(!boundDispatch){const statusStarted=performance.now();try{state=await client.request('status');}finally{statusMs=Math.round(performance.now()-statusStarted);}}
         const status=service.status();
-        if(!isActive()||socket!==ws||controller.signal.aborted||state?.pending||state?.leaderNodeId!==nodeId||state.epoch!==msg.route.epoch||state.leaseExpiresAt<=clock()||state.latest?.revision!==msg.route.revision||state.latest?.digest!==msg.route.digest||status.role!=='core'||status.epoch!==msg.route.epoch)response=reply(503,'core_authority_unavailable');
+        if(!isActive()||socket!==ws||controller.signal.aborted||!boundDispatch&&(state?.pending||state?.leaderNodeId!==nodeId||state.epoch!==msg.route.epoch||state.leaseExpiresAt<=clock()||state.latest?.revision!==msg.route.revision||state.latest?.digest!==msg.route.digest)||status.role!=='core'||status.epoch!==msg.route.epoch)response=reply(503,'core_authority_unavailable');
         else{
           // Fixed loopback path only. Existing local Router checks live
           // authority, OAuth revocation, allowed root and exact tool policy.
           const routerStarted=performance.now();
-          let r;try{r=await fetchFn(origin.origin+'/mcp',{method:'POST',headers,body,redirect:'error',signal:controller.signal});}finally{routerMs=Math.round(performance.now()-routerStarted);}
+          let r;try{r=boundDispatch?await service.dispatchRouted({route:msg.route,deadline:msg.deadline,headers,body,signal:controller.signal,fetchFn}):await fetchFn(origin.origin+'/mcp',{method:'POST',headers,body,redirect:'error',signal:controller.signal});}finally{routerMs=Math.round(performance.now()-routerStarted);}
           const bodyStarted=performance.now();
           try{response={status:r.status,headers:safeHeaders(r.headers,'response'),body:await readWssBody(r,WSS_MAX_RESPONSE_BODY)};}finally{bodyMs=Math.round(performance.now()-bodyStarted);}
           // Scoped acceptance diagnostics: fixed tool names, status, and

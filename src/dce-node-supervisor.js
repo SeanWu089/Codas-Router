@@ -1,6 +1,7 @@
 import {classifyDceNode} from './dce-node-lifecycle.js';
 import {dceLedgerManifest} from './dce-membership-ledger.js';
 import {createHash,timingSafeEqual} from 'node:crypto';
+import {validRoute,sameDceRoute} from './dce-wss-protocol.js';
 
 // Single-process lifecycle reference. No background loop, ingress or
 // execution activation here. Host calls step on startup/reconnect/ticks;
@@ -19,6 +20,7 @@ export function createDceNodeSupervisor({identity,client,replica,floor,localCons
   const matches=(s,c)=>c&&s.leaderNodeId===identity.nodeId&&s.epoch===c.epoch&&c.ownerId===identity.nodeId&&Number.isSafeInteger(c.expiresAt)&&c.expiresAt>clock();
   const claimShape=c=>c&&c.ownerId===identity.nodeId&&Number.isSafeInteger(c.epoch)&&Number.isSafeInteger(c.expiresAt)&&c.expiresAt>clock()&&typeof c.fencingToken==='string'&&c.fencingToken.length>=32;
   const canAdmit=()=>!closed&&!!active&&!!claim&&active.epoch===claim.epoch&&ready()&&claim.expiresAt>clock()&&(!busy||concurrentRequestAdmission);
+  const matchesRoute=route=>!!active&&validRoute(route)&&sameDceRoute(route,{nodeId:identity.nodeId,epoch:active.epoch,revision:active.revision,digest:active.digest});
   const sameLease=(a,b)=>!!a&&!!b&&a.ownerId===b.ownerId&&a.epoch===b.epoch&&a.fencingToken===b.fencingToken;
   async function sync(s){const m=s.pending??s.latest;let ledger;
     try{ledger=await replica.load(m.revision,m.digest);}catch{const packet=await request('fetch-revision');if(!packet||packet.manifest?.revision!==m.revision||packet.manifest?.digest!==m.digest)throw Error('Revision changed during fetch');await replica.accept(packet);ledger=await replica.load(m.revision,m.digest);}
@@ -73,8 +75,9 @@ export function createDceNodeSupervisor({identity,client,replica,floor,localCons
       return {...role,mayServe:false};
     }catch{return blocked('authority-or-state-unavailable');}finally{if(!completed)active=null;busy=false;}
   }
-  async function authorizeRequest(){
+  async function authorizeRequest(expectedRoute){
     const snapshot=active,lease=claim;if(!canAdmit())return false;
+    if(expectedRoute!==undefined&&!matchesRoute(expectedRoute))return false;
     const unchanged=()=>canAdmit()&&active===snapshot&&sameLease(claim,lease)&&lease.expiresAt>clock();
     try{
       // A live verify-state atomically checks the exact epoch, manifest,
@@ -96,7 +99,7 @@ export function createDceNodeSupervisor({identity,client,replica,floor,localCons
     if(active===snapshot)active=null;
     return false;
   }
-  return Object.freeze({step,authorizeRequest,concurrentRequestAdmission,canAdmit,async authorizeMember(token){
+  return Object.freeze({step,authorizeRequest,concurrentRequestAdmission,canAdmit,matchesRoute,async authorizeMember(token){
     const snapshot=active;if(!snapshot||await authorizeRequest()!==true||active!==snapshot)return {mode:'unavailable'};
     if(typeof token!=='string'||!token||token.length>1024)return {mode:'denied'};
     const hash=createHash('sha256').update(token).digest('base64url');

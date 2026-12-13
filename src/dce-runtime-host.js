@@ -89,20 +89,21 @@ export async function startDceRuntimeHost({supervisor,acquireGuard,onFence,onRol
       }).finally(()=>{admission=null;});
       return admission;
     },
-    async authorizeRequest(){
+    async authorizeRequest(expectedRoute){
       // A capable supervisor independently checks the same durable snapshot
       // and live Witness during a healthy tick. Other adapters retain the
       // serialized path. Never admit from display role alone.
       if(closed||faulted||!serving||admission)return false;
       const expected=epoch,version=generation,previous=pending;
+      if(expectedRoute!==undefined&&(typeof supervisor.matchesRoute!=='function'||!supervisor.matchesRoute(expectedRoute)))return false;
       if(parallel&&!mayServe())return false;
       const started=performance.now();let waitMs=0,proofMs=null,accepted=false;
       admission=Promise.resolve().then(async()=>{
         if(previous&&!parallel)await previous;
         waitMs=Math.round(performance.now()-started);
-        if(closed||faulted||!serving||epoch!==expected||version!==generation)return false;
+        if(closed||faulted||!serving||epoch!==expected||version!==generation||expectedRoute!==undefined&&!supervisor.matchesRoute(expectedRoute))return false;
         const proofStarted=performance.now();
-        try{if(await supervisor.authorizeRequest()===true&&!closed&&!faulted&&serving&&epoch===expected&&mayServe()&&version===generation){accepted=true;return true;}}catch{}finally{proofMs=Math.round(performance.now()-proofStarted);}
+        try{if(await supervisor.authorizeRequest(expectedRoute)===true&&!closed&&!faulted&&serving&&epoch===expected&&mayServe()&&version===generation){accepted=true;return true;}}catch{}finally{proofMs=Math.round(performance.now()-proofStarted);}
         if(version!==generation||epoch!==expected||closed||faulted)return false;
         // Do not let a previously started background tick republish authority
         // after a newer admission failure. A subsequent tick can revalidate.

@@ -161,7 +161,7 @@ async function routeMcpRequest(req, res, config, runtime) {
       [DCE_STATUS_TOOL, 'codassol_list_devices'].includes(payload.params?.name)));
   if (config.dceAcceptanceStatus && !acceptanceMetadata) {
     let permitted = false;
-    try { permitted = await config.dceRequestGuard() === true; } catch {}
+    try { permitted = await config.dceRequestGuard(req) === true; } catch {}
     if (!permitted) { sendJson(res, 503, { error: 'core_authority_unavailable' }); return true; }
   }
   if (config.dceAcceptanceStatus && !await authorizeDcePublicRequest(config, req, res)) return true;
@@ -175,7 +175,7 @@ async function routeMcpRequest(req, res, config, runtime) {
   if (config.dceAcceptanceStatus && !Array.isArray(payload) &&
       (payload?.method === 'tools/list' || (payload?.method === 'tools/call' && payload.params?.name === DCE_STATUS_TOOL))) {
     if (!await authorizeDcePublicRequest(config, req, res)) return true;
-    if (await config.dceRequestGuard() !== true) {
+    if (await config.dceRequestGuard(req) !== true) {
       sendJson(res, 503, { error: 'core_authority_unavailable' });
       return true;
     }
@@ -198,7 +198,7 @@ async function routeMcpRequest(req, res, config, runtime) {
       return true;
     }
     if (!await authorizeDcePublicRequest(config, req, res)) return true;
-    if (config.dceRequestGuard && await config.dceRequestGuard() !== true) {
+    if (config.dceRequestGuard && await config.dceRequestGuard(req) !== true) {
       sendJson(res, 503, { error: "core_authority_unavailable" });
       return true;
     }
@@ -238,7 +238,7 @@ async function routeMcpRequest(req, res, config, runtime) {
         return true;
       }
     }
-    if (config.dceRequestGuard && await config.dceRequestGuard() !== true) {
+    if (config.dceRequestGuard && await config.dceRequestGuard(req) !== true) {
       sendJson(res, 503, { error: "core_authority_unavailable" });
       return true;
     }
@@ -912,6 +912,10 @@ export function createRouterServer(config = loadConfig(), runtime = null) {
   const usage = new TrafficUsage({ stateDir: runtime?.stateDir || config.stateDir, persist: Boolean(runtime?.stateDir || config.stateDir) });
   const server = http.createServer(async (req, res) => {
     if (config.dceRequestGuard) {
+      if (config.dceBindRoute && config.dceBindRoute(req) !== true) {
+        sendJson(res, 403, { error: 'invalid_local_route_ticket' });
+        return;
+      }
       // The acceptance-only MCP handler owns its early/final checks. Do
       // not let an unguarded request traverse generic Router handlers.
       if (config.dceAcceptanceStatus && req.method === "POST" && req.url === "/mcp") {
@@ -924,7 +928,7 @@ export function createRouterServer(config = loadConfig(), runtime = null) {
         return;
       }
       let permitted = false;
-      try { permitted = await config.dceRequestGuard() === true; } catch {}
+      try { permitted = await config.dceRequestGuard(req) === true; } catch {}
       if (!permitted) {
         sendJson(res, 503, { error: "core_authority_unavailable" });
         return;

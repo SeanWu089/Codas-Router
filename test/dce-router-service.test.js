@@ -113,8 +113,17 @@ test('signed journal and actual supervisors elect the Router that serves MCP; fo
   const call=async s=>{try{return (await fetch(s.origin+'/mcp',{method:'POST',headers:{authorization:'Bearer fixture-owner','content-type':'application/json',connection:'close'},body:JSON.stringify({jsonrpc:'2.0',id:1,method:'ping'})})).status;}catch{return 'closed';}};
   assert.equal(mac.status().epoch,1);assert.equal(wpc.status().mayServe,false);
   assert.equal(await call(mac),200);assert.equal(await call(wpc),503);
+  const route={nodeId:a,epoch:1,revision:packet.manifest.revision,digest:packet.manifest.digest};
+  const routed=async(s,r,options={})=>s.dispatchRouted({route:r,deadline:Date.now()+5000,headers:{authorization:'Bearer fixture-owner','content-type':'application/json',connection:'close'},body:JSON.stringify({jsonrpc:'2.0',id:1,method:'ping'}),...options});
+  assert.equal((await routed(mac,route)).status,200);
+  for(const bad of [{...route,epoch:2},{...route,revision:2},{...route,digest:'A'.repeat(43)},{...route,nodeId:b}])assert.equal((await routed(mac,bad)).status,503);
+  assert.equal(mac.status().mayServe,true);
+  const aborted=new AbortController();aborted.abort();assert.equal((await routed(mac,route,{signal:aborted.signal})).status,503);
+  assert.equal((await routed(mac,route,{deadline:Date.now()-1})).status,503);
+  let savedTicket;assert.equal((await routed(mac,route,{fetchFn:async(url,options)=>{savedTicket=options.headers.get('x-codas-local-route-ticket');return fetch(url,options);}})).status,200);
+  const forged=await fetch(mac.origin+'/mcp',{method:'POST',headers:{authorization:'Bearer fixture-owner','content-type':'application/json','x-codas-local-route-ticket':savedTicket},body:'{"jsonrpc":"2.0","id":1,"method":"ping"}'});assert.equal(forged.status,403);
   await mac.stop();now+=31000;
   await wpc.tick();assert.equal(wpc.status().epoch,2);assert.equal(await call(wpc),200);
   const returned=await startMac();assert.equal(returned.status().mayServe,false);assert.equal(await call(returned),503);assert.equal(await call(wpc),200);
-  assert.deepEqual(seen,[a,b,b]);available=false;assert.ok([503,'closed'].includes(await call(wpc)));assert.deepEqual(seen,[a,b,b]);
+  assert.deepEqual(seen,[a,a,a,b,b]);available=false;assert.ok([503,'closed'].includes(await call(wpc)));assert.deepEqual(seen,[a,a,a,b,b]);
 });

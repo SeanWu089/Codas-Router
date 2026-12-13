@@ -250,3 +250,10 @@ real deployment identities and addresses in accordance with `SECURITY.md`.
 - [ ] DCE-02 remaining: reconcile and validate actual Mac/Windows packaged runtimes, native ACL timing, and parallel member/foreground capacity if required. Existing bounded admission behavior remains unchanged.
 - [ ] DCE-03/04 remaining: bind incoming WSS route coordinates to final proof before consolidating its redundant status read. Keep final OAuth revocation and local scope checks, then measure all stages with live comparable calls.
 - [ ] DCE-05/06 remaining: integrate target-side start fencing and durable receipts before restoring remote execution. All physical and public latency acceptance gates remain pending.
+
+### Third/fourth implementation checkpoint — 2026-12-13
+
+- [x] Source: route-bound WSS final proof; restore historical receipt, target-start, journal and native lock composition; add target-local executor, remote task broker/receiver and legacy workspace routing adapter. Real loopback WS fixture performs remote open/read/command, including automatic workspace affinity and no repeated effect. 80 KB workspace result supported; 216 full regression passes, 4 skipped, 0 failed.
+- [ ] Preserve source snapshot and reconcile the unreadable shared Git metadata before committing. Do not rewrite history or stage the recovery snapshot. Production code is not yet deployed.
+- [ ] Wire actual authenticated Worker/desktop WSS transport and remote MCP adapter with original public OAuth grant binding and target revalidation, target-native scope, authority, cancellation, result correlation and safe receipt retention; retain existing remote execution denial until complete. Address 256-task capacity and 16 KiB task payload constraints.
+- [ ] Reconcile current packaged Mac/Windows runtime versions. User acceptance remains: perform actual authorized work on either device independent of Core role; compare normal lightweight public calls to legacy, targeting 1–2 seconds. No GitHub compilation or production deployment without owner approval.

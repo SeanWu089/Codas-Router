@@ -6,7 +6,7 @@ const json=(res,status,value)=>{res.writeHead(status,{'content-type':'applicatio
 // Isolated read-only DCE membership endpoint. Same member/probe response
 // contract as the legacy Core, but never loads or mutates legacy private
 // state. No routing, enrollment, admin, task or MCP endpoints are enabled.
-export async function startDceMembershipService({identity,supervisor,port=0,intervalMs=1500,streamPreview=false,streamCheckMs=3000}={}){
+export async function startDceMembershipService({identity,supervisor,port=0,intervalMs=1500,streamPreview=false,streamCheckMs=3000,guardScope}={}){
   if(typeof supervisor?.authorizeMember!=='function'||!Number.isInteger(port)||port<0||port>65535||!Number.isSafeInteger(streamCheckMs)||streamCheckMs<500||streamCheckMs>5000)throw Error('DCE membership adapters required');
   let host=null,closed=false;const sockets=new Set();
   // Explicit loopback-only preview. A stream carries membership proof and
@@ -57,7 +57,7 @@ export async function startDceMembershipService({identity,supervisor,port=0,inte
   // Fencing terminates existing sockets; a subsequent connection must
   // independently pass the live authority/member gate. Loopback only.
   const fence=()=>{if(stream){stream.closed=true;clearTimeout(stream.timer);stream=null;}for(const s of sockets)s.destroy();};
-  try{host=await startDceRuntimeHost({supervisor,intervalMs,acquireGuard:()=>acquireDceNativeGuard(identity),onFence:fence});
+  try{host=await startDceRuntimeHost({supervisor,intervalMs,acquireGuard:()=>guardScope?guardScope.acquire(identity,'runtime'):acquireDceNativeGuard(identity),onFence:fence});
     await new Promise((resolve,reject)=>{server.once('error',reject);server.listen({host:'127.0.0.1',port,exclusive:true},()=>{server.removeListener('error',reject);resolve();});});
   }catch(e){closed=true;fence();if(host)await host.stop();throw e;}
   let stopping;return Object.freeze({origin:'http://127.0.0.1:'+server.address().port,status:host.status,tick:host.tick,trigger:host.trigger,stop(){if(stopping)return stopping;closed=true;fence();stopping=(async()=>{await host.stop();await new Promise((resolve,reject)=>server.close(e=>e?reject(e):resolve()));})();return stopping;}});
