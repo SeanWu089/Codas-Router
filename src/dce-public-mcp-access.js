@@ -169,7 +169,7 @@ export function createPublicMcpAccess({
  * provisioning workflow must explicitly supply pinned keys and a FRESH
  * revocation snapshot. Experimental opt-in only.
  */
-export async function loadPublicMcpAccessFromFile(filePath, { checkPrivateFile } = {}) {
+export async function loadPublicMcpAccessFromFile(filePath, { checkPrivateFile, fetchFn = fetch } = {}) {
   if (typeof filePath !== "string" || !path.isAbsolute(filePath)) {
     throw new TypeError("Public auth config must be an absolute file path");
   }
@@ -189,7 +189,7 @@ export async function loadPublicMcpAccessFromFile(filePath, { checkPrivateFile }
     allowedSubjects: new Set(data.allowedSubjects),
     revokedJtis: new Set(data.revokedJtis || []),
     revocationsUpdatedAt: data.revocationsUpdatedAt,
-    statusReader: data.revocationMode === "online-v1" ? createOnlineTokenStatusReader({issuer:data.issuer}) : null,
+    statusReader: data.revocationMode === "online-v1" ? createOnlineTokenStatusReader({issuer:data.issuer,fetchFn}) : null,
     revocationReader: data.liveRevocationStateFile
       ? createLocalRevocationReader({
         filePath: data.liveRevocationStateFile,

@@ -257,3 +257,10 @@ real deployment identities and addresses in accordance with `SECURITY.md`.
 - [ ] Preserve source snapshot and reconcile the unreadable shared Git metadata before committing. Do not rewrite history or stage the recovery snapshot. Production code is not yet deployed.
 - [ ] Wire actual authenticated Worker/desktop WSS transport and remote MCP adapter with original public OAuth grant binding and target revalidation, target-native scope, authority, cancellation, result correlation and safe receipt retention; retain existing remote execution denial until complete. Address 256-task capacity and 16 KiB task payload constraints.
 - [ ] Reconcile current packaged Mac/Windows runtime versions. User acceptance remains: perform actual authorized work on either device independent of Core role; compare normal lightweight public calls to legacy, targeting 1–2 seconds. No GitHub compilation or production deployment without owner approval.
+
+### Integrated remote workspace — 2026-12-13
+
+- [x] Commit baseline and integrate the actual Worker + WSS desktop + Router + target-local receipt path; verify cross-device effect with two local enrolled identities and original OAuth grant binding.
+- [x] Add time-bounded task identity, durable safe retirement and existing transport body capacity; regression and local integration pass.
+- [x] Preserve native Mac one-shot authorization and Windows signed-file authorization compatibility.
+- [ ] Approve deployment and Windows build explicitly; verify packaged Mac/Windows profiles and owner-approved remote-task opt-in, then run actual two-device open/read/command, both Core placements, rejection/recovery and comparable live latency samples. Do not change installed versions before acceptance.

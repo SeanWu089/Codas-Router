@@ -16,6 +16,12 @@ import {projectDceNetworkView} from './dce-member-presence.js';
 import {DCE_WORKSPACE_PROFILE} from './dce-workspace-tools.js';
 import {createDceWorkspaceToolPolicy} from './dce-workspace-tool-policy.js';
 import {verifyWorkspaceGrant} from './dce-workspace-grant.js';
+import {openDceTargetExecutor} from './dce-target-executor.js';
+import {createDceRemoteTaskReceiver} from './dce-remote-task-broker.js';
+import {createDceRemoteWorkspaceDispatch} from './dce-remote-workspace-dispatch.js';
+import {createDceNativeGuardScope} from './dce-native-guard.js';
+import {sameDceRoute,readWssBody,decodeWssBody,WSS_MAX_RESPONSE_BODY,validMessageId} from './dce-wss-protocol.js';
+import {parseMcpResponseBody} from './mcp-routing.js';
 
 // Explicit profile selects membership-only or the local MCP Router. The
 // latter must be hosted by the locally authorized backend owner, not the
@@ -55,7 +61,7 @@ export async function startDceDesktopCandidate({directory,verifyPrivateDirectory
     const authFile=path.join(directory,'dce-public-auth.json');
     await storage.checkFile(authFile,4000000);
     if(sharedWss){const data=JSON.parse(await readFile(authFile,'utf8'));if(data.revocationMode!=='online-v1'||data.liveRevocationStateFile)throw Error('Live issuer authorization required');}
-    const access=await loadPublicMcpAccessFromFile(authFile,{checkPrivateFile:storage.checkFile});
+    const access=await loadPublicMcpAccessFromFile(authFile,{checkPrivateFile:storage.checkFile,fetchFn});
     if(access.issuer!==c.publicIssuer)throw Error('Public issuer pin mismatch');
     publicConfig={dcePublicAccess:access,dceLocalAccessToken:()=>localRouter.accessToken()};
   }
@@ -74,13 +80,21 @@ export async function startDceDesktopCandidate({directory,verifyPrivateDirectory
     if(!canonical.every(r=>allowed.some(a=>inside(a,r))))throw Error('Shared WSS root outside local authorization');
     roots=[...new Set(canonical)];
     if(localRouter.workspaceToolProfile===DCE_WORKSPACE_PROFILE){
-      const grantFile=path.join(directory,'dce-workspace-grant.json');
-      await storage.checkFile(grantFile,32768);
-      workspaceGrant=await verifyWorkspaceGrant({grant:JSON.parse(await readFile(grantFile,'utf8')),identity,issuer:c.publicIssuer,ownerPublicKey,localRoots:localRouter.roots,clock});
+      // macOS consumes a native one-shot grant; Windows reads the signed file.
+      // Both paths enforce the identical signature, root and expiry checks.
+      let grant=localRouter.workspaceGrant;
+      if(grant===undefined){
+        const grantFile=path.join(directory,'dce-workspace-grant.json');
+        await storage.checkFile(grantFile,32768);
+        grant=JSON.parse(await readFile(grantFile,'utf8'));
+      }
+      workspaceGrant=await verifyWorkspaceGrant({grant,identity,issuer:c.publicIssuer,ownerPublicKey,localRoots:localRouter.roots,clock});
       roots=[...workspaceGrant.roots];
     }
   }
-  const client=createDceHttpClient({endpoint,nodeId,secret:authToken,fetchFn,allowLoopbackHttp,networkViewPreview:sharedWss});
+  const remoteMode=c.remoteTaskMode==='remote-workspace-v1';
+  if(c.remoteTaskMode!==undefined&&(!remoteMode||!sharedWss||!workspaceGrant||!publicConfig.dcePublicAccess))throw Error('Explicit remote workspace profile required');
+  const client=createDceHttpClient({endpoint,nodeId,secret:authToken,fetchFn,allowLoopbackHttp,networkViewPreview:sharedWss,taskMetadataPreview:remoteMode});
   const floor=await openDceObservationFloor({directory,identity,verifyPrivateDirectory});
   const replica=createDceLocalReplica({directory,identity,ownerPublicKey,localPrivateKey:privateKey,verifyPrivateDirectory});
   let enabled=true,backendReady=!execution,transportReady=!sharedWss,transport;
@@ -105,13 +119,15 @@ export async function startDceDesktopCandidate({directory,verifyPrivateDirectory
   };
   const baseSupervisor=createDceNodeSupervisor({identity,client,replica,floor,clock,localConsent:consent,runtimeReady:()=>enabled&&backendReady,renewWithinMs:18000});
   const supervisor=execution?{...baseSupervisor,async step(){await checkBackend();return baseSupervisor.step();}}:baseSupervisor;
-  let service;
+  let service,targetExecutor,remoteRuntime,viewTimer,viewBusy=false;
+  const guardScope=remoteMode?createDceNativeGuardScope(identity):undefined;
   if(execution){
     const platform=process.platform,label=localRouter.label;
     if(typeof label!=='string'||!label.trim())throw Error('Local Router label required');
     const devices=new DeviceRegistry();devices.register({id:nodeId,label,platform,presence:'static',roots:[...roots]});
     const bindings=await new WorkspaceBindingStore().load();
-    const runtime={localDeviceId:nodeId,devices,bindings,routing:new RoutingPolicy({devices,bindings}),catalog:{list:()=>[{id:nodeId,name:label,platform,kind:'router'}]}};
+    const runtime={localDeviceId:nodeId,devices,bindings,routing:new RoutingPolicy({devices,bindings}),catalog:{list:()=>remoteMode?devices.list().map(d=>({id:d.id,name:d.label,platform:d.platform,kind:d.id===nodeId?'router':'agent'})):[{id:nodeId,name:label,platform,kind:'router'}]}};
+    if(remoteMode)remoteRuntime=runtime;
     // Preserve the four-tool public surface already verified in the field.
     // Do not silently turn a fixture/read-only grant into a mutation grant.
     const authorizePayload=async payload=>{
@@ -130,13 +146,36 @@ export async function startDceDesktopCandidate({directory,verifyPrivateDirectory
       }
       return typeof localRouter.authorizePayload==='function'&&await localRouter.authorizePayload(payload)===true;
     };
-    service=await startDceRouterService({identity,supervisor,runtime,checkBackend,...(sharedWss?{acceptance:{issuer:c.publicIssuer,transport:'WSS',label}}:{}),config:{listenHost:'127.0.0.1',listenPort:port,backendHost:'127.0.0.1',backendPort:localRouter.backendPort,backendTimeoutMs:15000,...publicConfig,...(workspacePolicy?{dceWorkspaceToolProfile:DCE_WORKSPACE_PROFILE,dceObserveWorkspaceResult:workspacePolicy.observe}:{}),...(typeof localRouter.authorizePayload==='function'?{dceAuthorizePayload:authorizePayload}:{})},intervalMs:1000});
+    let remoteDispatch;
+    if(remoteMode){
+      const authorizePublic=async token=>{try{if(!consent()||!transportReady)return false;await publicConfig.dcePublicAccess.authorize(token);return consent()&&transportReady;}catch{return false;}};
+      const prepareLocal=async payload=>{
+        if(await checkBackend()!==true)return null;
+        const token=await localRouter.accessToken();if(typeof token!=='string'||!token||/\s/.test(token))return null;
+        const request=structuredClone(payload);if(request.params?.name==='open_workspace')delete request.params.arguments.device_id;
+        const body=JSON.stringify(request);
+        return async()=>{
+          const response=await fetch('http://127.0.0.1:'+localRouter.backendPort+'/mcp',{method:'POST',headers:{authorization:'Bearer '+token,'content-type':'application/json',accept:'application/json, text/event-stream','mcp-protocol-version':'2025-11-25'},body,redirect:'error',signal:AbortSignal.timeout(15000)});
+          if(!response.ok){await response.body?.cancel();return null;}
+          const data=parseMcpResponseBody(response.headers.get('content-type'),decodeWssBody(await readWssBody(response,WSS_MAX_RESPONSE_BODY),WSS_MAX_RESPONSE_BODY));
+          const matches=(Array.isArray(data)?data:[data]).filter(m=>m?.jsonrpc==='2.0'&&m.id===request.id);
+          return matches.length===1?matches[0]:null;
+        };
+      };
+      let initialize=false;try{await lstat(path.join(directory,'task-receipts.json'));}catch(e){if(e.code!=='ENOENT')throw e;initialize=true;}
+      targetExecutor=await openDceTargetExecutor({identity,directory,verifyPrivateDirectory,guardScope,initialize,client,floor,policy:workspacePolicy,localConsent:()=>consent()&&transportReady,prepareLocal,authorizePublic,clock});
+      remoteDispatch=createDceRemoteWorkspaceDispatch({identity,runtime,readRoute:baseSupervisor.currentRoute,bindPublicGrant:true,clock,authorizePublic:async context=>validMessageId(context?.parentId)&&!context.signal?.aborted&&context.deadline>clock()&&sameDceRoute(context.route,baseSupervisor.currentRoute())&&await authorizePublic(context.publicToken),dispatchTask:async(task,context)=>{
+        if(!transport?.dispatchRemote||context.signal?.aborted||!sameDceRoute(context.route,baseSupervisor.currentRoute())||!await baseSupervisor.submitTask(task))return {state:'denied'};
+        return transport.dispatchRemote(task,context);
+      }});
+    }
+    try{service=await startDceRouterService({identity,supervisor,runtime,checkBackend,guardScope,...(sharedWss?{acceptance:{issuer:c.publicIssuer,transport:'WSS',label}}:{}),config:{listenHost:'127.0.0.1',listenPort:port,backendHost:'127.0.0.1',backendPort:localRouter.backendPort,backendTimeoutMs:15000,...publicConfig,...(workspacePolicy?{dceWorkspaceToolProfile:DCE_WORKSPACE_PROFILE,dceObserveWorkspaceResult:workspacePolicy.observe}:{}),...(remoteDispatch?{dceDispatchRemote:remoteDispatch}:{}),...(typeof localRouter.authorizePayload==='function'?{dceAuthorizePayload:authorizePayload}:{})},intervalMs:1000});}catch(e){await targetExecutor?.close();throw e;}
     if(sharedWss){
-      try{transport=connectWss({issuer:c.publicIssuer,nodeId,secret:authToken,service,client,active:consent,proxy:localRouter.proxy,clock,onState:state=>{
+      try{transport=connectWss({issuer:c.publicIssuer,nodeId,secret:authToken,service,client,active:consent,proxy:localRouter.proxy,clock,...(targetExecutor?{targetReceiverFactory:active=>createDceRemoteTaskReceiver({identity,executor:targetExecutor,active,clock})}:{}),onState:state=>{
         const connected=state==='connected';if(transportReady===connected)return;
         transportReady=connected;backendReady=false;
         if(enabled)void service.trigger('reconnect').catch(()=>{backendReady=false;});
-      }});}catch(error){enabled=false;await service.stop();throw error;}
+      }});}catch(error){enabled=false;await service.stop();await targetExecutor?.close();throw error;}
     }
   }else service=await startDceMembershipService({identity,supervisor,port,intervalMs:1000});
   // Display-only projection of authenticated Witness state and the verified
@@ -152,6 +191,19 @@ export async function startDceDesktopCandidate({directory,verifyPrivateDirectory
       return projectDceNetworkView({state,ledger,nodeId,presence,now:clock()});
     }catch{return null;}
   }
+  if(remoteMode){
+    // Keep routing display/presence off the request path. No remote roots
+    // are advertised or trusted: the target checks its own signed grant.
+    const refresh=async()=>{
+      if(viewBusy||!enabled)return;viewBusy=true;
+      try{const view=await readNetworkView();if(!enabled)return;
+        const current=new Set([nodeId]);
+        for(const d of view?.devices??[]){if(d.id===nodeId||!['darwin','win32','linux'].includes(d.platform)||!d.eligible)continue;current.add(d.id);remoteRuntime.devices.register({id:d.id,label:d.name,platform:d.platform,presence:'heartbeat',enabled:d.presence==='online',heartbeatTtlMs:15000,roots:[]});}
+        for(const d of remoteRuntime.devices.list())if(!current.has(d.id))remoteRuntime.devices.unregister(d.id);
+      }finally{viewBusy=false;}
+    };
+    viewTimer=setInterval(()=>void refresh().catch(()=>{}),5000);viewTimer.unref?.();void refresh().catch(()=>{});
+  }
   let stopping;
-  return Object.freeze({readNetworkView,status(){const s=service.status(),coreRunning=consent()&&backendReady&&transportReady&&s.mayServe===true;return {mode:'dce',networkId,nodeId,coreRunning,coreRole:coreRunning?'core':enabled&&s.role!=='core'?s.role:'recovering',candidateRunning:enabled,executionEnabled:execution&&coreRunning,...(sharedWss?{transport:'WSS',transportConnected:transportReady}:{}),...(coreRunning?{coreEpoch:s.epoch}:{})};},stop(){if(stopping)return stopping;enabled=false;transportReady=false;stopping=(async()=>{try{await transport?.stop();}finally{await service.stop();}})();return stopping;}});
+  return Object.freeze({readNetworkView,status(){const s=service.status(),coreRunning=consent()&&backendReady&&transportReady&&s.mayServe===true;return {mode:'dce',networkId,nodeId,coreRunning,coreRole:coreRunning?'core':enabled&&s.role!=='core'?s.role:'recovering',candidateRunning:enabled,executionEnabled:execution&&coreRunning,...(sharedWss?{transport:'WSS',transportConnected:transportReady}:{}),...(remoteMode?{remoteTaskReady:enabled&&transportReady&&backendReady&&workspaceGrant.expiresAt>clock()}:{}),...(coreRunning?{coreEpoch:s.epoch}:{})};},stop(){if(stopping)return stopping;enabled=false;transportReady=false;clearInterval(viewTimer);stopping=(async()=>{try{await transport?.stop();}finally{try{await service.stop();}finally{await targetExecutor?.close();}}})();return stopping;}});
 }

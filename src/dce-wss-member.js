@@ -1,17 +1,28 @@
 // Shared WSS transport, promoted unchanged from the physical handoff probe.
 // The native owner supplies existing enrolled identity and local consent.
 import {WebSocket} from 'ws';
+import {randomUUID} from 'node:crypto';
 import {HttpsProxyAgent} from 'https-proxy-agent';
 import {setTimeout as delay} from 'node:timers/promises';
 import {isNodeId} from './network-identity.js';
 import {validRoute,validMessageId,parseWssMessage,encodeWssMessage,decodeWssBody,readWssBody,safeHeaders,WSS_MAX_RESPONSE_BODY,WSS_MAX_FRAME,WSS_TIMEOUT_MS} from './dce-wss-protocol.js';
 
-export function startDceWssMember({issuer,nodeId,secret,service,client,active,proxy,onState=()=>{},fetchFn=fetch,clock=Date.now}={}){
+export function startDceWssMember({issuer,nodeId,secret,service,client,active,proxy,onState=()=>{},fetchFn=fetch,clock=Date.now,targetReceiverFactory,openSocket=(url,options)=>new WebSocket(url,options)}={}){
   const endpoint=new URL(issuer),origin=new URL(service.origin);
   if(endpoint.protocol!=='https:'||endpoint.origin!==issuer||endpoint.username||endpoint.password||origin.protocol!=='http:'||origin.hostname!=='127.0.0.1'||origin.pathname!=='/'||origin.search||origin.hash||!isNodeId(nodeId)||! /^[a-f0-9]{64}$/.test(secret??'')||typeof active!=='function')throw Error('explicit DCE member configuration required');
   let agent;if(proxy){const p=new URL(proxy);if(!['http:','https:'].includes(p.protocol)||p.username||p.password||p.search||p.hash||p.pathname!=='/')throw Error('invalid proxy');agent=new HttpsProxyAgent(p);}
   const url=new URL('/v2/connect',issuer);url.protocol='wss:';
-  let stopped=false,socket=null,job=null;const isActive=()=>!stopped&&active();
+  let stopped=false,socket=null,job=null,remotePending=null;const isActive=()=>!stopped&&active();
+  function finishRemote(value){const p=remotePending;if(!p)return;remotePending=null;clearTimeout(p.timer);p.signal?.removeEventListener('abort',p.abort);p.resolve(value);}
+  function dispatchRemote(task,context){
+    const ws=socket,signal=context?.signal;
+    if(!isActive()||!job||job.ws!==ws||job.id!==context?.parentId||!ws||ws.readyState!==WebSocket.OPEN||remotePending||signal?.aborted||task.expiresAt>job.deadline||task.expiresAt<=clock())return Promise.resolve({state:'unavailable'});
+    return new Promise(resolve=>{
+      const id=randomUUID(),abort=()=>finishRemote({state:'uncertain'});
+      const timer=setTimeout(abort,Math.max(1,task.expiresAt-clock()));remotePending={id,ws,resolve,timer,signal,abort};signal?.addEventListener('abort',abort,{once:true});
+      try{if(signal?.aborted){abort();return;}ws.send(encodeWssMessage({type:'remote-dispatch',id,parentId:job.id,task}));}catch{abort();}
+    });
+  }
   async function handle(ws,msg,seen){
     if(!isActive()||ws!==socket||msg.type!=='request'||!validMessageId(msg.id)||!validRoute(msg.route)||msg.route.nodeId!==nodeId||!Number.isSafeInteger(msg.deadline)||msg.deadline<=clock()||msg.deadline-clock()>WSS_TIMEOUT_MS+5000||seen.has(msg.id))return;
     // A bounded, per-session replay floor; close rather than evict IDs.
@@ -21,7 +32,7 @@ export function startDceWssMember({issuer,nodeId,secret,service,client,active,pr
     const started=performance.now();let statusMs=null,routerMs=null,bodyMs=null;
     if(job)response=reply(503,'local_busy');
     else{
-      const controller=new AbortController();job={ws,controller};const timer=setTimeout(()=>controller.abort(),Math.max(1,msg.deadline-clock()));
+      const controller=new AbortController();job={ws,controller,id:msg.id,deadline:msg.deadline};const timer=setTimeout(()=>controller.abort(),Math.max(1,msg.deadline-clock()));
       try{
         const body=decodeWssBody(msg.body),headers=safeHeaders(msg.headers,'request');
         const boundDispatch=typeof service.dispatchRouted==='function';
@@ -33,7 +44,7 @@ export function startDceWssMember({issuer,nodeId,secret,service,client,active,pr
           // Fixed loopback path only. Existing local Router checks live
           // authority, OAuth revocation, allowed root and exact tool policy.
           const routerStarted=performance.now();
-          let r;try{r=boundDispatch?await service.dispatchRouted({route:msg.route,deadline:msg.deadline,headers,body,signal:controller.signal,fetchFn}):await fetchFn(origin.origin+'/mcp',{method:'POST',headers,body,redirect:'error',signal:controller.signal});}finally{routerMs=Math.round(performance.now()-routerStarted);}
+          let r;try{r=boundDispatch?await service.dispatchRouted({route:msg.route,deadline:msg.deadline,parentId:msg.id,headers,body,signal:controller.signal,fetchFn}):await fetchFn(origin.origin+'/mcp',{method:'POST',headers,body,redirect:'error',signal:controller.signal});}finally{routerMs=Math.round(performance.now()-routerStarted);}
           const bodyStarted=performance.now();
           try{response={status:r.status,headers:safeHeaders(r.headers,'response'),body:await readWssBody(r,WSS_MAX_RESPONSE_BODY)};}finally{bodyMs=Math.round(performance.now()-bodyStarted);}
           // Scoped acceptance diagnostics: fixed tool names, status, and
@@ -59,14 +70,18 @@ export function startDceWssMember({issuer,nodeId,secret,service,client,active,pr
     let attempt=0;
     while(isActive()){
       await new Promise(resolve=>{
-        const ws=new WebSocket(url,{headers:{authorization:'Bearer '+secret,'x-codassol-installation-id':nodeId},agent,handshakeTimeout:8000,maxPayload:WSS_MAX_FRAME,perMessageDeflate:false,followRedirects:false});socket=ws;let ready=false,lastPong=clock();const seen=new Set();
+        const ws=openSocket(url,{headers:{authorization:'Bearer '+secret,'x-codassol-installation-id':nodeId},agent,handshakeTimeout:8000,maxPayload:WSS_MAX_FRAME,perMessageDeflate:false,followRedirects:false});socket=ws;let ready=false,lastPong=clock();const seen=new Set();
         const keepalive=setInterval(()=>{if(!isActive()||clock()-lastPong>45000){ws.terminate();return;}if(ws.readyState===WebSocket.OPEN)ws.send('ping');},15000);keepalive.unref?.();
-        ws.on('message',(data,binary)=>{try{if(binary)throw Error('binary');if(data.toString()==='pong'){lastPong=clock();return;}const msg=parseWssMessage(data.toString());if(msg.type==='ready'&&msg.version===1&&!ready){ready=true;attempt=0;onState('connected');return;}if(ready)void handle(ws,msg,seen).catch(()=>ws.close(1011,'handler unavailable'));}catch{ws.close(1008,'invalid message');}});
+        const receiveTarget=targetReceiverFactory?.(()=>ready&&isActive()&&socket===ws&&ws.readyState===WebSocket.OPEN);
+        ws.on('message',(data,binary)=>{try{if(binary)throw Error('binary');if(data.toString()==='pong'){lastPong=clock();return;}const msg=parseWssMessage(data.toString());if(msg.type==='ready'&&msg.version===1&&!ready){ready=true;attempt=0;ws.send('ping');onState('connected');return;}if(!ready)return;
+          if(msg.type==='remote-result'){const p=remotePending;if(p?.ws===ws&&p.id===msg.id){const r=msg.result;if(r?.state==='completed')finishRemote({state:'completed',result:new TextDecoder('utf-8',{fatal:true}).decode(decodeWssBody(r.body,WSS_MAX_RESPONSE_BODY))});else finishRemote({state:['denied','unavailable','uncertain','running','expired'].includes(r?.state)?r.state:'uncertain'});}return;}
+          if(msg.type==='target-task'){if(!isActive()){ws.close(1008,'local consent unavailable');return;}if(receiveTarget)void receiveTarget(data.toString()).then(reply=>{if(reply&&isActive()&&socket===ws&&ws.readyState===WebSocket.OPEN)ws.send(reply);}).catch(()=>ws.close(1011,'target unavailable'));return;}
+          void handle(ws,msg,seen).catch(()=>ws.close(1011,'handler unavailable'));}catch{ws.close(1008,'invalid message');}});
         ws.on('error',()=>{});
-        ws.once('close',()=>{clearInterval(keepalive);if(job?.ws===ws)job.controller.abort();if(socket===ws)socket=null;onState('disconnected');resolve();});
+        ws.once('close',()=>{clearInterval(keepalive);if(job?.ws===ws)job.controller.abort();if(remotePending?.ws===ws)finishRemote({state:'uncertain'});if(socket===ws)socket=null;onState('disconnected');resolve();});
       });
       if(isActive())await delay(Math.min(5000,250*2**Math.min(attempt++,4))+Math.floor(Math.random()*200));
     }
   })();
-  return {async stop(){stopped=true;job?.controller.abort();socket?.terminate();await done;agent?.destroy();}};
+  return {dispatchRemote,async stop(){stopped=true;job?.controller.abort();finishRemote({state:'uncertain'});socket?.terminate();await done;agent?.destroy();}};
 }

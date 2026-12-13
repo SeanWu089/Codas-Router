@@ -165,6 +165,17 @@ async function routeMcpRequest(req, res, config, runtime) {
     if (!permitted) { sendJson(res, 503, { error: 'core_authority_unavailable' }); return true; }
   }
   if (config.dceAcceptanceStatus && !await authorizeDcePublicRequest(config, req, res)) return true;
+  // The remote adapter may only be invoked from a bound WSS request and
+  // must enforce target-local scope, original grant and a durable start.
+  // Local execution continues through the unchanged local scope checks.
+  if (config.dceDispatchRemote && !acceptanceMetadata && payload?.method === 'tools/call') {
+    const result=await config.dceDispatchRemote(req,payload);
+    if(result?.state!=='local'){
+      if(result?.state==='completed')sendJson(res,200,result.message);
+      else sendJson(res,result?.state==='denied'?403:result?.state==='unavailable'?503:502,{error:result?.state==='denied'?'dce_remote_scope_denied':result?.state==='unavailable'?'dce_remote_unavailable':'upstream_outcome_unknown'});
+      return true;
+    }
+  }
   if (config.dceAuthorizePayload && await config.dceAuthorizePayload(payload) !== true) {
     sendJson(res, 403, { error: "dce_local_scope_denied" });
     return true;

@@ -1,6 +1,7 @@
 import {applyDceElectionAction} from './dce-election.js';
 import {isNodeId} from './network-identity.js';
 import {validDceTaskPayload} from './dce-recovery-envelope.js';
+import {dceRemoteTaskIssuedAt,validDceRemoteTaskTime} from './dce-task-identity.js';
 
 export const DCE_TASK_ACTIONS=Object.freeze(['task-list','task-submit','task-get','task-attest','task-start','task-start-state','task-target-start-state','task-payload','task-recovery-view']);
 // Caller authenticates actor and supplies one synchronous transaction containing
@@ -32,6 +33,9 @@ export function applyDceTaskAction({state,actor,action,payload={},now,presentedT
       // Core, not a forwarded fencing token or asserted caller role.
       if(actor!==record.targetNodeId||!m.members.includes(actor)||payload.coreNodeId!==e.authority.lease?.ownerId||payload.observedEpoch!==e.authority.epoch||!(e.authority.lease?.expiresAt>now)||payload.revision!==m.revision||payload.digest!==m.digest)return null;
     }else if(!live)return null;
+    if(action==='task-submit'&&typeof store.retire==='function'){
+      if(!validDceRemoteTaskTime(record,now)||dceRemoteTaskIssuedAt(record.id)<=store.retire(now))return null;
+    }
     const row=store.get(record.id);
     // Use only the target's fingerprint from the owner-approved current
     // membership packet. A key supplied by a Core is not an authority pin.
@@ -51,7 +55,7 @@ export function applyDceTaskAction({state,actor,action,payload={},now,presentedT
       }
       return stored;
     }
-    if(action!=='task-submit'||record.expiresAt<=now||store.count()>=256)return null;
+    if(action!=='task-submit'||record.expiresAt<=now||store.count()>=(store.capacity??256))return null;
     store.insert(record.id,record);if(payload.envelope!==undefined)store.insertPayload(record.id,payload.envelope);return record;
   }
   return null;

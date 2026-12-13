@@ -5,13 +5,20 @@ import {readDceMemberPresence} from '../../src/dce-member-presence.js';
 import {isNodeId,isNetworkId} from '../../src/network-identity.js';
 import {selectDceCore,selectDceMcpIngress,createDceMcpIngress} from '../../src/dce-mcp-ingress.js';
 import {createDceWssBroker} from '../../src/dce-wss-broker.js';
-import {readWssBody,decodeWssBody} from '../../src/dce-wss-protocol.js';
+import {readWssBody,decodeWssBody,parseWssMessage,encodeWssMessage,validMessageId} from '../../src/dce-wss-protocol.js';
 import {dceDiscoveryResponse,dceToolAuthResponse,isModernMcp,prepareModernMcp,modernMcpResponse} from '../../src/dce-mcp-discovery.js';
 import {createDceOAuthService} from '../../src/dce-oauth-service.js';
 import {createDceOAuthSqlStore} from '../../src/dce-oauth-sql-store.js';
+import {DCE_TASK_ACTIONS,applyDceTaskAction} from '../../src/dce-task-transition.js';
+import {createDceTaskSqlStore} from '../../src/dce-task-sql-store.js';
+import {createDceRemoteTaskBroker} from '../../src/dce-remote-task-broker.js';
+import {dcePublicGrantHash} from '../../src/dce-task-identity.js';
+import {parseWorkspaceLiteCall} from '../../src/dce-workspace-tools.js';
 import {createDceOwnerAccess,createDceOwnerCheck,checkDceAccessContext,checkDcePublicKeys} from '../../src/dce-owner-access.js';
 
 const actions=new Set(['bootstrap','status','ack','acquire','verify','verify-state','renew','release','begin-revision','commit-revision','recover-revision','fetch-revision','network-view']);
+const remoteEnabled=env=>env.DCE_MCP_GATEWAY_MODE==='shared-wss-v1'&&env.DCE_REMOTE_TASK_MODE==='remote-workspace-v1';
+const remoteActions=new Set(['task-submit','task-attest','task-start','task-target-start-state']);
 const json=(body,status=200)=>new Response(JSON.stringify(body),{status,headers:{'content-type':'application/json; charset=utf-8','cache-control':'no-store'}});
 // Fixed diagnostic categories only. Never log URLs, request headers, query
 // parameters, RPC IDs, OAuth claims, authorization codes, or request bodies.
@@ -34,16 +41,41 @@ function config(env){
 // authority together, before any response can acknowledge a write.
 export class CodasDceJournal extends DurableObject{
   constructor(ctx,env){super(ctx,env);this.ctx.storage.sql.exec('CREATE TABLE IF NOT EXISTS dce_state (id INTEGER PRIMARY KEY CHECK(id=1), value TEXT NOT NULL)');
+    if(remoteEnabled(env))this.tasks=createDceTaskSqlStore(ctx.storage);
     this.wss=createDceWssBroker({readRoute:()=>this.coreRoute(),findSocket:id=>this.memberSocket(id)});
+    if(this.tasks)this.remote=createDceRemoteTaskBroker({networkId:config(env).networkId,readRoute:()=>this.coreRoute(),findSocket:id=>this.memberSocket(id),authorizeSubmission:async({submission})=>this.ctx.storage.transactionSync(()=>JSON.stringify(this.tasks.get(submission.id))===JSON.stringify(submission))});
     if(env.DCE_MCP_GATEWAY_MODE==='shared-wss-v1')this.ctx.setWebSocketAutoResponse(new WebSocketRequestResponsePair('ping','pong'));
   }
   currentState(){const c=config(this.env),row=[...this.ctx.storage.sql.exec('SELECT value FROM dce_state WHERE id=1')][0],state=row?JSON.parse(row.value):null;return state?.ownerPublicKey===c.ownerPublicKey&&state.election?.domain===c.domain?state:null;}
   coreRoute(){const c=config(this.env);return selectDceCore({state:this.currentState(),networkId:c.networkId,ownerId:c.ownerId});}
   memberAllowed(id,verifier){const c=config(this.env),e=this.currentState()?.election,m=e?.manifest;return isNodeId(id)&&typeof verifier==='string'&&/^[a-f0-9]{64}$/.test(verifier)&&JSON.parse(this.env.DCE_NODE_TOKEN_HASHES)[id]===verifier&&e?.protocol===2&&!e.pending&&m?.networkId===c.networkId&&m.ownerId===c.ownerId&&m.eligible.includes(id)&&m.members.includes(id)&&!m.revoked.includes(id)&&e.acknowledged.includes(id);}
   memberSocket(id){const sockets=this.ctx.getWebSockets(id).filter(s=>s.readyState===1);if(sockets.length!==1)return null;const a=sockets[0].deserializeAttachment();return a?.nodeId===id&&this.memberAllowed(id,a.verifier)?sockets[0]:null;}
-  webSocketMessage(ws,message){if(this.env.DCE_MCP_GATEWAY_MODE!=='shared-wss-v1'){this.wss.close(ws);ws.close(1008,'disabled');return;}this.wss.receive(ws,message);}
-  webSocketClose(ws){this.wss.close(ws);}
-  webSocketError(ws){this.wss.close(ws);}
+  async webSocketMessage(ws,message){
+    if(this.env.DCE_MCP_GATEWAY_MODE!=='shared-wss-v1'){this.webSocketClose(ws);ws.close(1008,'disabled');return;}
+    let m;try{m=parseWssMessage(message);}catch{this.webSocketClose(ws);ws.close(1008,'invalid frame');return;}
+    if(m.type==='target-result'){this.remote?.receive(ws,message);return;}
+    if(m.type!=='remote-dispatch'){this.wss.receive(ws,message);return;}
+    if(!this.remote||!validMessageId(m.id)||!validMessageId(m.parentId))return;
+    let result={state:'denied'};
+    try{
+      // Resolve the original authenticated, still-pending public request.
+      // The Core cannot supply a replacement bearer or tool payload.
+      const p=this.wss.remoteContext(ws,m.parentId,true),task=m.task;
+      if(p&&task&&task.expiresAt<=p.deadline&&task.publicGrantHash===dcePublicGrantHash(p.token)&&task.payload===JSON.stringify(p.payload)&&parseWorkspaceLiteCall(p.payload)){
+        const explicit=p.payload.params.arguments?.device_id;
+        if(explicit===undefined||explicit===task.targetNodeId){
+          const status=await this.env.DCE_OAUTH_AUTHORITY.getByName('codas-dce-oauth-primary').fetch(new Request(this.env.DCE_MCP_GATEWAY_ORIGIN+'/oauth/token-status',{method:'POST',headers:{authorization:'Bearer '+p.token}}));
+          if(status.ok&&(await status.json()).active===true&&this.wss.remoteContext(ws,m.parentId))result=await this.remote.dispatch(ws,task,p.token);
+        }
+      }
+    }catch{result={state:'uncertain'};}
+    try{
+      if(result.state==='completed')result={state:'completed',body:Buffer.from(result.result).toString('base64')};
+      if(ws.readyState===1&&this.wss.remoteContext(ws,m.parentId))ws.send(encodeWssMessage({type:'remote-result',id:m.id,result}));
+    }catch{/* No retry after a possibly executed task. */}
+  }
+  webSocketClose(ws){this.wss.close(ws);this.remote?.close(ws);}
+  webSocketError(ws){this.webSocketClose(ws);}
   async fetch(request){
     try{
       const pathname=new URL(request.url).pathname;
@@ -88,6 +120,10 @@ export class CodasDceJournal extends DurableObject{
       const result=this.ctx.storage.transactionSync(()=>{
         const row=[...this.ctx.storage.sql.exec('SELECT value FROM dce_state WHERE id=1')][0];
         const state=row?JSON.parse(row.value):null;
+        if(DCE_TASK_ACTIONS.includes(action)){
+          if(!remoteEnabled(this.env)||!this.tasks||!remoteActions.has(action)||!state||state.ownerPublicKey!==c.ownerPublicKey||state.election?.domain!==c.domain||state.election?.manifest?.networkId!==c.networkId||state.election?.manifest?.ownerId!==c.ownerId)return null;
+          return applyDceTaskAction({state,actor,action,payload,now:Date.now(),presentedTokenHash:typeof payload.claim?.fencingToken==='string'?hash(payload.claim.fencingToken):undefined,store:this.tasks});
+        }
         const r=applyDceJournalAction({state,actor,action,payload,packet,config:c,now:Date.now(),newToken:token,newTokenHash:hash(token),presentedTokenHash:typeof payload.claim?.fencingToken==='string'?hash(payload.claim.fencingToken):undefined});
         if(r.changed)this.ctx.storage.sql.exec('INSERT INTO dce_state(id,value) VALUES(1,?) ON CONFLICT(id) DO UPDATE SET value=excluded.value',JSON.stringify(r.state));
         return r.result;
@@ -161,7 +197,7 @@ export default{async fetch(request,env,ctx){
     }catch{return json({error:'gateway_unavailable'},503);}
   }
   const connect=u.pathname==='/v2/connect'&&request.method==='GET'&&u.origin===env.DCE_MCP_GATEWAY_ORIGIN&&env.DCE_MCP_GATEWAY_MODE==='shared-wss-v1'&&oauthReady(env)&&request.headers.get('upgrade')?.toLowerCase()==='websocket';
-  if(u.search||!connect&&(request.method!=='POST'||!actions.has(action)))return json({error:'not_found'},404);
+  if(u.search||!connect&&(request.method!=='POST'||!actions.has(action)&&!(remoteEnabled(env)&&remoteActions.has(action))))return json({error:'not_found'},404);
   const actor=request.headers.get('x-codassol-installation-id'),auth=request.headers.get('authorization')??'';
   if(!isNodeId(actor)||!/^Bearer [a-f0-9]{64}$/.test(auth))return json({error:'unauthorized'},401);
   // Pin only SHA-256 verifiers of high-entropy device secrets. The device

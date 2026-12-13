@@ -32,7 +32,10 @@ export async function startDceRouterService({identity,supervisor,config,runtime,
   if(acceptance&&(typeof acceptance.label!=='string'||!acceptance.label||!config.dcePublicAccess||config.dcePublicAccess.issuer!==acceptance.issuer||!['WSS','HTTPS'].includes(acceptance.transport)))throw Error('Explicit DCE acceptance metadata required');
   const sockets=new Set();
   const fence=()=>{ for(const socket of sockets) socket.destroy(); };
-  const server=createRouterServer({...config,...(acceptance?{dceAcceptanceStatus:()=>{
+  const server=createRouterServer({...config,...(typeof config.dceDispatchRemote==='function'?{dceDispatchRemote:async(req,payload)=>{
+    const context=bound.get(req);if(!context||!live(context))return {state:'local'};
+    return config.dceDispatchRemote(payload,{...context,publicToken:typeof req.headers.authorization==='string'&&req.headers.authorization.startsWith('Bearer ')?req.headers.authorization.slice(7):null});
+  }}:{}),...(acceptance?{dceAcceptanceStatus:()=>{
     const state=host?.status();if(closed||!state?.mayServe||state.role!=='core'||!Number.isSafeInteger(state.epoch))return null;
     const receipt={architecture:'DCE',transport:acceptance.transport,issuer:acceptance.issuer,core:acceptance.label,epoch:state.epoch,receipt_id:randomUUID()};
     console.log(JSON.stringify({event:'dce-status-receipt',...receipt}));return receipt;
@@ -53,8 +56,8 @@ export async function startDceRouterService({identity,supervisor,config,runtime,
   const origin='http://127.0.0.1:'+server.address().port;
   return Object.freeze({origin,status:host.status,tick:host.tick,trigger:host.trigger,
     ...(typeof supervisor.matchesRoute==='function'?{
-    async dispatchRouted({route,deadline,headers,body,signal,fetchFn=fetch}){
-      const context={route:Object.freeze({...route}),deadline,signal};
+    async dispatchRouted({route,deadline,parentId,headers,body,signal,fetchFn=fetch}){
+      const context={route:Object.freeze({...route}),deadline,parentId,signal};
       if(!validRoute(route)||route.nodeId!==identity.nodeId||!Number.isSafeInteger(deadline)||!live(context)||routed.size>=16||typeof supervisor.matchesRoute!=='function')return Response.json({error:'core_authority_unavailable'},{status:503});
       const ticket=randomUUID();routed.set(ticket,context);
       try{const localHeaders=new Headers(headers);localHeaders.set(routeHeader,ticket);return await fetchFn(origin+'/mcp',{method:'POST',headers:localHeaders,body,redirect:'error',signal});}

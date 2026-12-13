@@ -2,6 +2,7 @@ import {classifyDceNode} from './dce-node-lifecycle.js';
 import {dceLedgerManifest} from './dce-membership-ledger.js';
 import {createHash,timingSafeEqual} from 'node:crypto';
 import {validRoute,sameDceRoute} from './dce-wss-protocol.js';
+import {dceTaskSubmission} from './dce-task-identity.js';
 
 // Single-process lifecycle reference. No background loop, ingress or
 // execution activation here. Host calls step on startup/reconnect/ticks;
@@ -99,7 +100,21 @@ export function createDceNodeSupervisor({identity,client,replica,floor,localCons
     if(active===snapshot)active=null;
     return false;
   }
-  return Object.freeze({step,authorizeRequest,concurrentRequestAdmission,canAdmit,matchesRoute,async authorizeMember(token){
+  const currentRoute=()=>canAdmit()?{nodeId:identity.nodeId,epoch:active.epoch,revision:active.revision,digest:active.digest}:null;
+  async function submitTask(task){
+    const snapshot=active,lease=claim;
+    try{
+      if(!canAdmit()||task.networkId!==identity.networkId||task.coreNodeId!==identity.nodeId||task.targetNodeId===identity.nodeId||task.expiresAt<=clock()||!matchesRoute({nodeId:task.coreNodeId,epoch:task.epoch,revision:task.revision,digest:task.ledgerDigest}))return false;
+      const submission=dceTaskSubmission(task),local=await floor.load();
+      const unchanged=()=>canAdmit()&&active===snapshot&&sameLease(claim,lease)&&lease.expiresAt>clock();
+      if(!local||local.networkId!==identity.networkId||local.ownerId!==identity.ownerId||local.nodeId!==identity.nodeId||local.epoch!==snapshot.epoch||local.revision!==snapshot.revision||local.digest!==snapshot.digest||!unchanged())return false;
+      // task-submit atomically verifies the live claim and stores the exact
+      // target/payload digest; no separate status or verify-state round trip.
+      const result=await request('task-submit',{...coordinates(snapshot),observedEpoch:snapshot.epoch,claim:lease,submission});
+      return unchanged()&&!!result&&Object.keys(submission).every(k=>result[k]===submission[k]);
+    }catch{return false;}
+  }
+  return Object.freeze({step,authorizeRequest,concurrentRequestAdmission,canAdmit,matchesRoute,currentRoute,submitTask,async authorizeMember(token){
     const snapshot=active;if(!snapshot||await authorizeRequest()!==true||active!==snapshot)return {mode:'unavailable'};
     if(typeof token!=='string'||!token||token.length>1024)return {mode:'denied'};
     const hash=createHash('sha256').update(token).digest('base64url');

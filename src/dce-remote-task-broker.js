@@ -1,5 +1,5 @@
 import {randomUUID} from 'node:crypto';
-import {dceTaskSubmission} from './dce-task-identity.js';
+import {dceTaskSubmission,dcePublicGrantHash} from './dce-task-identity.js';
 import {isNetworkId,isNodeId} from './network-identity.js';
 import {validRoute,sameDceRoute,validMessageId,encodeWssMessage,parseWssMessage,decodeWssBody,WSS_MAX_RESPONSE_BODY,WSS_TIMEOUT_MS} from './dce-wss-protocol.js';
 
@@ -24,10 +24,11 @@ export function createDceRemoteTaskBroker({networkId,readRoute,findSocket,author
       return finish(m.id,uncertain());
     }catch{return finish(m.id,uncertain());}
   }
-  async function dispatch(source,task){
+  async function dispatch(source,task,publicToken){
     let route,submission,socket;
     try{
       task=Object.freeze(structuredClone(task));route=Object.freeze({...readRoute()});submission=dceTaskSubmission(task);
+      if((task.publicGrantHash!==undefined||publicToken!==undefined)&&dcePublicGrantHash(publicToken)!==task.publicGrantHash)return denied();
       if(!source||!validRoute(route)||task.networkId!==networkId||task.coreNodeId!==route.nodeId||task.epoch!==route.epoch||task.revision!==route.revision||task.ledgerDigest!==route.digest||task.targetNodeId===route.nodeId||task.expiresAt<=clock()||task.expiresAt-clock()>timeoutMs||findSocket(route.nodeId)!==source)return denied();
       socket=findSocket(task.targetNodeId);if(!socket||pending.size>=maxPending||busyTargets.has(task.targetNodeId))return {state:'unavailable'};
       const result=await authorizeSubmission({source,route,submission});
@@ -35,7 +36,7 @@ export function createDceRemoteTaskBroker({networkId,readRoute,findSocket,author
       if(!sameDceRoute(route,readRoute())||findSocket(route.nodeId)!==source||findSocket(task.targetNodeId)!==socket||task.expiresAt<=clock()||pending.size>=maxPending||busyTargets.has(task.targetNodeId))return {state:'unavailable'};
     }catch{return denied();}
     const id=randomUUID(),deadline=Math.min(task.expiresAt,clock()+timeoutMs),target=task.targetNodeId;
-    let frame;try{frame=encodeWssMessage({type:'target-task',id,task,deadline});}catch{return denied();}
+    let frame;try{frame=encodeWssMessage({type:'target-task',id,task,deadline,...(publicToken!==undefined?{publicToken}:{})});}catch{return denied();}
     return new Promise(resolve=>{
       const timer=setTimeout(()=>finish(id,uncertain()),Math.max(1,deadline-clock()));
       busyTargets.add(target);pending.set(id,{source,socket,target,taskId:task.id,digest:submission.digest,route,deadline,resolve,timer});
@@ -62,6 +63,6 @@ export function createDceRemoteTaskReceiver({identity,executor,active,clock=Date
     };
     if(busy)return reply({state:'unavailable'});
     busy=true;
-    try{const result=await executor.execute(t,Object.freeze({networkId:t.networkId,nodeId:t.coreNodeId,epoch:t.epoch}),()=>active()&&clock()<m.deadline);return active()&&clock()<m.deadline?reply(result):null;}catch{return active()&&clock()<m.deadline?reply({state:'uncertain'}):null;}finally{busy=false;}
+    try{if((t.publicGrantHash!==undefined||m.publicToken!==undefined)&&dcePublicGrantHash(m.publicToken)!==t.publicGrantHash)return reply({state:'denied'});const result=await executor.execute(t,Object.freeze({networkId:t.networkId,nodeId:t.coreNodeId,epoch:t.epoch}),()=>active()&&clock()<m.deadline,m.publicToken);return active()&&clock()<m.deadline?reply(result):null;}catch{return active()&&clock()<m.deadline?reply({state:'uncertain'}):null;}finally{busy=false;}
   };
 }

@@ -8,7 +8,8 @@ import {isNetworkId,isNodeId} from './network-identity.js';
 // membership, election, enrollment, or the existing observation floor.
 const fields=['version','profile','networkId','ownerId','nodeId','issuer','roots','expiresAt'];
 const exact=(o,keys)=>o&&typeof o==='object'&&!Array.isArray(o)&&Object.keys(o).length===keys.length&&keys.every(k=>Object.hasOwn(o,k));
-const bytes=p=>Buffer.from(JSON.stringify(['codas-dce-workspace-grant-v1',p]));
+export const workspaceGrantSigningBytes=p=>Buffer.from(JSON.stringify(['codas-dce-workspace-grant-v1',p]));
+const bytes=workspaceGrantSigningBytes;
 const fail=()=>{throw Error('DCE_WORKSPACE_GRANT_REQUIRED');};
 const under=(r,p)=>{const rel=path.relative(r,p);return rel===''||(!path.isAbsolute(rel)&&rel!=='..'&&!rel.startsWith('..'+path.sep));};
 const canonical=async p=>{
