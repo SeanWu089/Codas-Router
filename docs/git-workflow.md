@@ -1,5 +1,49 @@
 # Git workflow and Worktree responsibilities
 
+## Branch lifecycle (2026-12-14)
+
+This policy supersedes earlier branch inventories and maintenance instructions.
+Branch roles describe the review path. Check ancestry before assuming a merge.
+
+| Long-lived branch | Responsibility |
+| --- | --- |
+| `main` | Stable releases after regression and acceptance |
+| `develop` | Integration and acceptance across platforms |
+| `integration/dce-shared` | Common protocol, routing, shared runtime and fixtures |
+| `client/macos`, `client/windows`, `client/android` | Native UI, adapters and packaging for each platform |
+
+Only the two trunks, one shared line and one client per supported platform
+are permanent. Start a new platform at the reviewed shared revision.
+Land common changes on the shared line first. Bring the same reviewed
+revision into each client and test it there. Keep dependencies local to each
+checkout. Never import another client's working directory.
+
+| Temporary branch | Start and finish |
+| --- | --- |
+| `feature/*` | Isolate an independent feature on its owning branch and merge it back there. |
+| `fix/*` | Isolate sensitive or architectural repairs on the owning branch. Use the shared line for DCE protocol fixes, the client for native fixes and `develop` for integration fixes. |
+| `hotfix/*` | Start at `main` for urgent stable repairs. After review and acceptance, carry the fix back to `develop` and affected development lines. |
+| `release/*` | Cut a candidate from `develop` only when needed. Promote after acceptance and return candidate fixes to their owners. |
+
+Small routine changes can stay on the owning branch. Use an isolated
+worktree for independent work. Reuse it for follow-up fixes on that task.
+
+### Close a temporary branch
+
+1. Record the target, test results and required acceptance in `docs/todos.md`.
+   Keep automated results separate from user confirmation.
+2. Once merged and accepted, promptly verify the tip with
+   `git merge-base --is-ancestor <topic> <target>`. For squash or rebase,
+   verify the equivalent changes and record the replacement commits.
+3. Inspect `git worktree list --porcelain` and each related checkout with
+   `git status --short --ignored`. Check for local work, active processes,
+   locks, unknown ignored files and dependencies from other checkouts.
+4. Remove only clean, unused task worktrees with `git worktree remove <path>`.
+   From the target checkout use `git branch -d <topic>`. If blocked, preserve
+   the work and record the reason and next step. Never force cleanup.
+5. Verify the branch and worktree lists. Remote deletion, publication and
+   deployment require separate authorization.
+
 ## Current naming and Mac publication (2026-11-23)
 
 The repository is now named **Codas-Router** and the menu component is
@@ -23,7 +67,7 @@ cleanup remain distinct from source publication.
 
 Historical inventory; verify with `git branch -avv` and `git worktree list` before changing anything.
 
-## Long-lived branches
+## Historical long-lived branches
 
 - **`main`** — public default integration branch, promoted only after regression tests. The October 10 checkpoint integrates macOS Registry v1, the verified Mac routing repairs and CodasSol-mac v0.3.2, plus the earlier Android V0. **The v0.2 Windows distributed/offline acceptance gate is still open.** A Git merge never installs new code on a running machine.
 - **`develop`** — up-to-date integrated source branch. The clean, tested Mac v0.3.2 integration is promoted into `develop` before `main`, while dirty Windows installer/health work remains isolated until tested on real hardware.

@@ -13,7 +13,7 @@ const hashPattern=/^[A-Za-z0-9_-]{43}$/;
 // activate a device, or dispatch commands. The real enrollment transport and
 // owner signing authority must be separately supported and verified.
 function normalizeCandidate(candidate){
-  if(!exact(candidate,['nodeId','label','platform','publicFingerprint','requestedRole'])||!isNodeId(candidate.nodeId)||typeof candidate.label!=='string'||candidate.label!==candidate.label.trim()||!candidate.label||candidate.label.length>80||labelPattern.test(candidate.label)||!platforms.has(candidate.platform)||!hashPattern.test(candidate.publicFingerprint??'')||!['observer','core-candidate'].includes(candidate.requestedRole)||(candidate.platform==='android'&&candidate.requestedRole!=='observer'))throw Error('Invalid device review candidate');
+  if(!exact(candidate,['nodeId','label','platform','publicFingerprint','requestedRole'])||!isNodeId(candidate.nodeId)||typeof candidate.label!=='string'||candidate.label!==candidate.label.trim()||!candidate.label||candidate.label.length>80||labelPattern.test(candidate.label)||!platforms.has(candidate.platform)||!hashPattern.test(candidate.publicFingerprint??'')||!['observer','core-candidate'].includes(candidate.requestedRole))throw Error('Invalid device review candidate');
   return {nodeId:candidate.nodeId,label:candidate.label,platform:candidate.platform,publicFingerprint:candidate.publicFingerprint,requestedRole:candidate.requestedRole};
 }
 function normalizeContext(context){

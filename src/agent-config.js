@@ -1,9 +1,10 @@
+import { codasEnv } from './codas-env.js';
 import { mkdir, readFile, rename, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 
 export function defaultAgentConfigPath() {
-  return process.env.CODASSOL_AGENT_CONFIG ||
+  return codasEnv(process.env, "AGENT_CONFIG") ||
     path.join(os.homedir(), ".codassol", "agent.json");
 }
 

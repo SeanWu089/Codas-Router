@@ -2,6 +2,7 @@ import 'dart:math' as math;
 
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
+import 'package:flutter/semantics.dart';
 
 // Display-only data. Never use a view snapshot for election or admission.
 enum NetworkPresence { online, offline, unknown }
@@ -183,11 +184,12 @@ class NetworkOverviewPanel extends StatefulWidget {
     this.showPlatform = true,
     this.spaciousMac = false,
     this.onBack,
+    this.swipeBack = false,
     this.order,
     this.onOrderChanged,
   });
   final NetworkOverview? view;
-  final bool compact, showPlatform, spaciousMac;
+  final bool compact, showPlatform, spaciousMac, swipeBack;
   final List<String>? order;
   final VoidCallback? onOrderChanged, onBack;
   @override
@@ -522,6 +524,7 @@ class _NetworkOverviewPanelState extends State<NetworkOverviewPanel> {
               if (widget.onBack != null)
                 _RevealBackStatus(
                   onBack: widget.onBack!,
+                  swipeBack: widget.swipeBack,
                   child: statusCard(v, core, local, known),
                 )
               else
@@ -583,7 +586,12 @@ class _NetworkOverviewPanelState extends State<NetworkOverviewPanel> {
 
 // The hover hit region stays in place while the status card translates.
 class _RevealBackStatus extends StatefulWidget {
-  const _RevealBackStatus({required this.onBack, required this.child});
+  const _RevealBackStatus({
+    required this.onBack,
+    required this.child,
+    this.swipeBack = false,
+  });
+  final bool swipeBack;
   final VoidCallback onBack;
   final Widget child;
   @override
@@ -593,7 +601,32 @@ class _RevealBackStatus extends StatefulWidget {
 class _RevealBackStatusState extends State<_RevealBackStatus> {
   static const double buttonWidth = 44, gap = 14;
   bool hovered = false, keyboardFocused = false, tapped = false;
+  double? dragOffset;
+  static const double revealWidth = buttonWidth + gap;
   bool get revealed => hovered || keyboardFocused || tapped;
+  double get translation => dragOffset ?? (revealed ? revealWidth : 0);
+  void startDrag(DragStartDetails _) {
+    setState(() => dragOffset = translation);
+  }
+
+  void updateDrag(DragUpdateDetails details) {
+    setState(
+      () =>
+          dragOffset = (translation + details.delta.dx).clamp(0.0, revealWidth),
+    );
+  }
+
+  void endDrag(DragEndDetails details) {
+    final velocity = details.primaryVelocity ?? 0;
+    setState(() {
+      tapped =
+          velocity > 120 ||
+          (velocity >= -120 && translation >= revealWidth / 2);
+      dragOffset = null;
+    });
+  }
+
+  void cancelDrag() => setState(() => dragOffset = null);
   void updateHover(double x, double width) {
     final next = x <= width / 3 + (revealed ? buttonWidth + gap : 0);
     if (hovered != next || tapped)
@@ -625,15 +658,21 @@ class _RevealBackStatusState extends State<_RevealBackStatus> {
         },
         child: MouseRegion(
           key: const ValueKey('network-status-hover-region'),
-          onEnter: (event) => updateHover(event.localPosition.dx, width),
-          onHover: (event) => updateHover(event.localPosition.dx, width),
-          onExit: (_) {
-            if (hovered || tapped)
-              setState(() {
-                hovered = false;
-                tapped = false;
-              });
-          },
+          onEnter: widget.swipeBack
+              ? null
+              : (event) => updateHover(event.localPosition.dx, width),
+          onHover: widget.swipeBack
+              ? null
+              : (event) => updateHover(event.localPosition.dx, width),
+          onExit: widget.swipeBack
+              ? null
+              : (_) {
+                  if (hovered || tapped)
+                    setState(() {
+                      hovered = false;
+                      tapped = false;
+                    });
+                },
           child: ClipRect(
             child: Stack(
               clipBehavior: Clip.hardEdge,
@@ -673,17 +712,36 @@ class _RevealBackStatusState extends State<_RevealBackStatus> {
                   ),
                 ),
                 AnimatedSlide(
-                  offset: Offset(revealed ? (buttonWidth + gap) / width : 0, 0),
-                  duration: duration,
+                  offset: Offset(translation / width, 0),
+                  duration: dragOffset != null ? Duration.zero : duration,
                   curve: Curves.easeInOutCubic,
                   child: GestureDetector(
                     behavior: HitTestBehavior.opaque,
-                    onTapUp: (details) {
-                      if (!revealed && details.localPosition.dx <= width / 3) {
-                        setState(() => tapped = true);
-                      }
-                    },
-                    child: widget.child,
+                    onHorizontalDragStart: widget.swipeBack ? startDrag : null,
+                    onHorizontalDragUpdate: widget.swipeBack
+                        ? updateDrag
+                        : null,
+                    onHorizontalDragEnd: widget.swipeBack ? endDrag : null,
+                    onHorizontalDragCancel: widget.swipeBack
+                        ? cancelDrag
+                        : null,
+                    onTapUp: widget.swipeBack
+                        ? null
+                        : (details) {
+                            if (!revealed &&
+                                details.localPosition.dx <= width / 3) {
+                              setState(() => tapped = true);
+                            }
+                          },
+                    child: widget.swipeBack
+                        ? Semantics(
+                            customSemanticsActions: {
+                              CustomSemanticsAction(label: '显示返回按钮'): () =>
+                                  setState(() => tapped = true),
+                            },
+                            child: widget.child,
+                          )
+                        : widget.child,
                   ),
                 ),
               ],

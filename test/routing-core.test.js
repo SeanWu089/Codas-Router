@@ -176,7 +176,7 @@ test("legacy rootless Windows Agent can be explicitly selected without broadenin
   devices.register({ id: "old-win", platform: "win32", presence: "static", roots: [] });
   assert.equal(policy.resolveOpenWorkspace({ path: "~/Desktop", deviceId: "old-win" }).path, "~/Desktop");
   assert.equal(policy.resolveOpenWorkspace({ path: "D:\\Projects", deviceId: "old-win" }).id, "old-win");
-  assert.throws(() => policy.resolveOpenWorkspace({ path: "/Users/sean", deviceId: "old-win" }),
+  assert.throws(() => policy.resolveOpenWorkspace({ path: "/Users/fixture", deviceId: "old-win" }),
     (error) => error.code === "PATH_NOT_ON_DEVICE");
 });
 
@@ -209,7 +209,7 @@ test("workspace cannot silently move between devices", async () => {
 });
 
 test("bindings persist atomically outside the repository", async () => {
-  const directory = await mkdtemp(path.join(os.tmpdir(), "codassol-bindings-"));
+  const directory = await mkdtemp(path.join(os.tmpdir(), "codas-bindings-"));
   const filePath = path.join(directory, "bindings.json");
   try {
     const first = new WorkspaceBindingStore({ filePath, clock: () => 100 });

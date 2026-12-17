@@ -36,7 +36,7 @@ function metadata(network, id = newNodeId()) {
 }
 async function listen(t, cfg) {
   const server = await startRouter(cfg);
-  const runtime = server.codassolRuntime;
+  const runtime = server.codasRuntime;
   onFixtureCleanup(t, async () => {
     runtime.agentHub.closeStreams();
     server.closeAllConnections();
@@ -244,7 +244,7 @@ test("only one explicit Core listener may manage a local network; clean shutdown
   await new Promise(resolve => first.close(resolve));
   await first.codasCoreGuardReleased;
   second = await startRouter(cfg);
-  assert.equal(second.codassolRuntime.localDeviceId, net.coreNodeId);
+  assert.equal(second.codasRuntime.localDeviceId, net.coreNodeId);
   await new Promise(resolve => second.close(resolve));
   await second.codasCoreGuardReleased;
   await writeFile(path.join(dir, "core-active.lock"), "stale or damaged", { flag: "wx" });

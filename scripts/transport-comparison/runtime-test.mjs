@@ -50,7 +50,7 @@ try{
   assert.equal(hits.length,0);
   for(const version of ['2025-03-26','2025-06-18','2025-11-25']){const result=await (await rpc('initialize',{protocolVersion:version,capabilities:{},clientInfo:{name:'fixture',version:'1'}})).json();assert.equal(result.result.protocolVersion,version);assert.equal(result.result.serverInfo.name,'codas-dce');}
   assert.equal((await rpc('notifications/initialized',{},publicToken,null)).status,202);
-  const tools=(await (await rpc('tools/list')).json()).result.tools;assert.deepEqual(tools.map(t=>t.name),['codas_dce_status','codassol_list_devices','open_workspace','read']);
+  const tools=(await (await rpc('tools/list')).json()).result.tools;assert.deepEqual(tools.map(t=>t.name),['codas_dce_status','codas_list_devices','open_workspace','read']);
   assert.equal((await rpc('ping')).status,200);assert.equal((await call()).status,503);assert.equal(hits.length,0);
   assert.equal((await upgrade(a,{authorization:'Bearer invalid','x-codassol-installation-id':a})).status,401);
   assert.equal(await action(a,'bootstrap',{},packet),true);

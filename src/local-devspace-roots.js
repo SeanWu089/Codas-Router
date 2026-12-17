@@ -1,3 +1,4 @@
+import { codasEnv } from './codas-env.js';
 import { existsSync, globSync, readFileSync } from 'node:fs';
 import { createRequire } from 'node:module';
 import os from 'node:os';
@@ -6,7 +7,7 @@ import path from 'node:path';
 // Keep the package search order aligned with the macOS DevSpace launcher.
 function findDevspacePackage(env, home) {
   const installed = pattern => globSync(pattern, {cwd: home}).sort().map(p => path.join(home, p));
-  const candidates = env.CODASSOL_DEVSPACE_PACKAGE ? [env.CODASSOL_DEVSPACE_PACKAGE] : [
+  const candidates = codasEnv(env, "DEVSPACE_PACKAGE") ? [codasEnv(env, "DEVSPACE_PACKAGE")] : [
     path.join(home, '.local/npm-global/lib/node_modules/@waishnav/devspace'),
     path.join(home, '.npm-global/lib/node_modules/@waishnav/devspace'),
     ...installed('.local/share/fnm/node-versions/*/installation/lib/node_modules/@waishnav/devspace'),

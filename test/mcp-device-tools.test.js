@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { addRouterTools, deviceSnapshot, dceAcceptanceTools } from "../src/mcp-device-tools.js";
+import { addRouterTools, deviceSnapshot, dceDeviceSnapshot, dceAcceptanceTools } from "../src/mcp-device-tools.js";
 import { DeviceRegistry } from "../src/device-registry.js";
 
 test("tools/list adds read-only device discovery and safe device selector to open_workspace", () => {
@@ -14,10 +14,10 @@ test("tools/list adds read-only device discovery and safe device selector to ope
   assert.equal(augmented.result.tools.length, 3);
   assert.equal(augmented.result.tools[0].inputSchema.properties.device_id.type, "string");
   assert.deepEqual(augmented.result.tools[0].inputSchema.required, ["path"]);
-  assert.equal(augmented.result.tools[2].name, "codassol_list_devices");
+  assert.equal(augmented.result.tools[2].name, "codas_list_devices");
   assert.equal(augmented.result.tools[2].annotations.readOnlyHint, true);
   assert.equal(addRouterTools(augmented).result.tools.length, 3);
-  assert.deepEqual(dceAcceptanceTools().map(t=>t.name),['codas_dce_status','codassol_list_devices','open_workspace','read']);
+  assert.deepEqual(dceAcceptanceTools().map(t=>t.name),['codas_dce_status','codas_list_devices','open_workspace','read']);
   assert.ok(dceAcceptanceTools().every(t=>t.annotations.readOnlyHint));
   assert.ok(!augmented.result.tools.some(t=>t.name==='codas_dce_status'));
 });
@@ -47,4 +47,28 @@ test("device discovery distinguishes local reachability, unknown agent backend a
   assert.equal(agent.executionVerified, null);
   assert.equal(peer.status, "offline");
   assert.ok(!JSON.stringify(result).includes("token"));
+});
+
+test('DCE discovery includes Android and offline members without registering execution routes',()=>{
+  const devices=new DeviceRegistry();
+  devices.register({id:'mac',platform:'darwin',presence:'static',roots:['/Fixture']});
+  const runtime={localDeviceId:'mac',devices,catalog:{list:()=>[{id:'mac',name:'Mac',platform:'darwin',kind:'router'}]}};
+  const view={version:1,localId:'mac',coreId:'mac',epoch:5,pending:false,devices:[
+    {id:'mac',name:'Mac',platform:'darwin',presence:'online',eligible:true},
+    {id:'phone',name:'Phone',platform:'android',presence:'online',eligible:true},
+    {id:'pc',name:'PC',platform:'win32',presence:'offline',eligible:true},
+    {id:'observer',name:'Observer',platform:'android',presence:'unknown',eligible:false}
+  ]};
+  const result=dceDeviceSnapshot(runtime,true,view);
+  assert.equal(result.networkViewAvailable,true);assert.equal(result.devices.length,4);
+  const phone=result.devices.find(d=>d.id==='phone');
+  assert.equal(phone.status,'online');assert.equal(phone.coreEligible,true);assert.equal(phone.isCore,false);
+  assert.equal(phone.executionRouteRegistered,false);assert.equal(phone.backendReachable,null);assert.deepEqual(phone.authorizedRoots,[]);
+  assert.equal(result.devices.find(d=>d.id==='pc').status,'offline');
+  assert.equal(result.devices.find(d=>d.id==='observer').coreEligible,false);
+  assert.equal(devices.list().length,1);assert.equal(devices.get('phone'),null);
+  assert.equal(dceDeviceSnapshot(runtime,true,null).networkViewAvailable,false);
+  assert.equal(dceDeviceSnapshot(runtime,true,{...view,localId:'other'}).devices.length,1);
+  runtime.privateState={isAgentRevoked:id=>id==='phone'};
+  assert.ok(!dceDeviceSnapshot(runtime,true,view).devices.some(d=>d.id==='phone'));
 });

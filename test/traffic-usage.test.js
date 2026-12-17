@@ -7,7 +7,7 @@ import path from 'node:path';
 import { TrafficUsage } from '../src/traffic-usage.js';
 
 test('HTTPS counters count streamed UTF-8 payloads, exclude local probes, persist across restart', async () => {
- const dir = mkdtempSync(path.join(tmpdir(), 'codassol-usage-'));
+ const dir = mkdtempSync(path.join(tmpdir(), 'codas-usage-'));
  const usage = new TrafficUsage({ stateDir: dir });
  const server = http.createServer(async (req,res) => {
    usage.track(req,res);
@@ -58,7 +58,7 @@ test('usage endpoint is admin-only and rejects public forwarding, without counti
 
 test('migrates old totals to historical, preserves counts, bounds logs and omits secrets', async () => {
  const { EventEmitter } = await import('node:events');
- const dir=mkdtempSync(path.join(tmpdir(),'codassol-categories-'));
+ const dir=mkdtempSync(path.join(tmpdir(),'codas-categories-'));
  writeFileSync(path.join(dir,'traffic-usage.json'),JSON.stringify({version:1,since:1000,httpsRequests:51,receivedBytes:100,sentBytes:200}));
  const usage=new TrafficUsage({stateDir:dir});
  try {

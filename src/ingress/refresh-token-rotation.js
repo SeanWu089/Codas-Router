@@ -104,9 +104,9 @@ export class RefreshTokenRotation {
     };
   }
 
-  async isFamilyActive(familyId,subject) {
+  async isFamilyActive(familyId,subject,clientId) {
     if(typeof familyId!=="string"||typeof subject!=="string")return false;
-    return this.authority.transact(state=>Object.values(state.records).some(record=>record.familyId===familyId&&record.subject===subject&&record.status==="active"&&record.expiresAt>this.clock()));
+    return this.authority.transact(state=>Object.values(state.records).some(record=>record.familyId===familyId&&(clientId===undefined||record.clientId===clientId)&&record.subject===subject&&record.status==="active"&&record.expiresAt>this.clock()));
   }
 
   async revoke({ refreshToken, clientId } = {}) {

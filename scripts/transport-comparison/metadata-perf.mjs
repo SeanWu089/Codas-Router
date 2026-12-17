@@ -25,7 +25,7 @@ async function start(impl){
 const stats=rows=>{const sorted=rows.map(x=>x.ms).sort((a,b)=>a-b);return {n:rows.length,mean_ms:Math.round(sorted.reduce((a,b)=>a+b,0)/sorted.length*100)/100,p50_ms:Math.round(sorted[Math.ceil(sorted.length*.5)-1]*100)/100,p95_ms:Math.round(sorted[Math.ceil(sorted.length*.95)-1]*100)/100,guards:[...new Set(rows.map(x=>x.guard))],oauth:[...new Set(rows.map(x=>x.oauth))]};};
 try{
   const a=await start(baseline),b=await start(candidate),results={};
-  for(const name of ['codas_dce_status','codassol_list_devices']){
+  for(const name of ['codas_dce_status','codas_list_devices']){
     await a.call(name);await b.call(name);const before=[],after=[];
     for(let i=0;i<samples;i++){if(i%2===0){before.push(await a.call(name));after.push(await b.call(name));}else{after.push(await b.call(name));before.push(await a.call(name));}}
     results[name]={baseline:stats(before),candidate:stats(after)};

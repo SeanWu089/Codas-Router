@@ -59,7 +59,7 @@ function config(id, stateDir, backendPort) {
 }
 
 test("Mac Router offline: Windows continues to serve a workspace opened through Mac", async (t) => {
-  const root = await mkdtemp(path.join(os.tmpdir(), "codassol-mesh-"));
+  const root = await mkdtemp(path.join(os.tmpdir(), "codas-mesh-"));
   const macBackend = await createBackend("mac");
   const winBackend = await createBackend("windows");
   const servers = [macBackend.backend, winBackend.backend];

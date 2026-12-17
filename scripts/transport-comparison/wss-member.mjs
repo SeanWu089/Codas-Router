@@ -33,7 +33,7 @@ export function startBetaWssMember({issuer,nodeId,secret,service,client,active,p
           response={status:r.status,headers:safeHeaders(r.headers,'response'),body:await readWssBody(r,WSS_MAX_RESPONSE_BODY)};
           // Scoped acceptance diagnostics: fixed tool names, status, and
           // allowlisted error categories only; never log arguments/results.
-          try{const req=JSON.parse(body.toString('utf8'));const name=req.params?.name;if(['codas_dce_status','codassol_list_devices','open_workspace','read'].includes(name)){
+          try{const req=JSON.parse(body.toString('utf8'));const name=req.params?.name;if(['codas_dce_status','codas_list_devices','open_workspace','read'].includes(name)){
             let code='none';if(r.status>=400){try{const e=JSON.parse(decodeWssBody(response.body).toString('utf8')).error;code=['DEVICE_OFFLINE','DEVICE_NOT_FOUND','PATH_NOT_ON_DEVICE','WORKSPACE_NOT_FOUND','WORKSPACE_BINDING_CONFLICT','dce_local_scope_denied','core_authority_unavailable','local_authorization_unavailable','mcp_routing_failed','invalid_token'].includes(e)?e:'other';}catch{code='unparsed';}}
             console.log(JSON.stringify({event:'dce-wss-call',tool:name,http:r.status,error:code,epoch:msg.route.epoch,correlation_id:msg.id,format:(r.headers.get('content-type')??'').includes('text/event-stream')?'sse':'other'}));
           }}catch{}

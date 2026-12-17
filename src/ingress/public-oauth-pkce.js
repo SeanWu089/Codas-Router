@@ -204,11 +204,15 @@ export class PublicOAuthPkceGrants {
     });
   }
 
-  async isAccessActive({tokenId,subject}={}) {
+  async isAccessActive(claims) {
+    return Boolean(await this.activeAccessFamily(claims));
+  }
+
+  async activeAccessFamily({tokenId,subject}={}) {
     if (!this.accessAuthority || !this.refreshRotation) throw Error("Online authorization unavailable");
     if(typeof tokenId!=="string"||!/^[A-Za-z0-9_-]{24}$/.test(tokenId))return false;
     const record=await this.accessAuthority.transact(state=>state.records[tokenId]??null);
-    return !!record&&record.subject===subject&&record.exp>Math.floor(this.clock()/1000)&&await this.refreshRotation.isFamilyActive(record.familyId,subject);
+    return !!record&&record.subject===subject&&record.exp>Math.floor(this.clock()/1000)&&await this.refreshRotation.isFamilyActive(record.familyId,subject) && record.familyId;
   }
 
   #issueAccess(subject, resource) {

@@ -10,7 +10,7 @@ import { PeerMesh } from "../src/peer-mesh.js";
 import { DeviceRegistry } from "../src/device-registry.js";
 
 test("address pins retain certificate hostname, Host, bearer, body and reject redirects/aborts", async (t) => {
-  const root = await mkdtemp(path.join(os.tmpdir(), "codassol-peer-tls-"));
+  const root = await mkdtemp(path.join(os.tmpdir(), "codas-peer-tls-"));
   t.after(() => rm(root, { recursive: true, force: true }));
   execFileSync("openssl", ["req", "-x509", "-newkey", "rsa:2048", "-nodes",
     "-keyout", path.join(root, "key.pem"), "-out", path.join(root, "cert.pem"),

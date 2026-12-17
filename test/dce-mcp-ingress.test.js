@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import {randomBytes,createHash} from 'node:crypto';
 import {newNetworkIdentity,newNodeId} from '../src/network-identity.js';
 import {createDceElectionState,applyDceElectionAction} from '../src/dce-election.js';
-import {selectDceMcpIngress,createDceMcpIngress} from '../src/dce-mcp-ingress.js';
+import {classifyDceCoreFailure,selectDceMcpIngress,createDceMcpIngress} from '../src/dce-mcp-ingress.js';
 
 test('stable ingress selects only the live acknowledged Core and never retries an ambiguous request',async()=>{
   const n=newNetworkIdentity(),a=n.coreNodeId,b=newNodeId(),publicOrigin='https://mcp.example.test';
@@ -35,4 +35,26 @@ test('stable ingress selects only the live acknowledged Core and never retries a
   assert.equal(selectDceMcpIngress({state:{election},networkId:n.networkId,ownerId:n.ownerId,origins:{[b]:origins[b]},publicOrigin,now}),null);
   assert.equal(selectDceMcpIngress({state:{election},networkId:n.networkId,ownerId:n.ownerId,origins:{[a]:publicOrigin},publicOrigin,now}),null);
   election={...election,pending:{}};assert.equal((await call()).status,503);assert.equal(calls.length,5);
+});
+
+
+test('Core 503 diagnostics keep only fixed categories and preserve the original response',async()=>{
+  for (const [body,code] of [
+    [{error:'authorization_state_unavailable'},'authorization_state_unavailable'],
+    [{error:'core_authority_unavailable'},'core_authority_unavailable'],
+    [{error:'local_busy'},'local_busy'],
+    [{error:'private fixture detail'},'other'],
+    [{error:['local_busy']},'other'],
+    [{error:'local_busy',detail:'x'.repeat(10000)},'other']
+  ]) {
+    const response=Response.json(body,{status:503});
+    assert.equal(await classifyDceCoreFailure(response),code);
+    assert.deepEqual(await response.json(),body);
+  }
+  const bad=new Response('{',{status:503,headers:{'content-type':'application/json'}});
+  assert.equal(await classifyDceCoreFailure(bad),'other');
+  assert.equal(await bad.text(),'{');
+  const ok=Response.json({error:'local_busy'});
+  assert.equal(await classifyDceCoreFailure(ok),undefined);
+  assert.equal(ok.bodyUsed,false);
 });

@@ -23,3 +23,29 @@ export async function acquireDceNativeGuard(identity){
   await new Promise((resolve,reject)=>{server.once('error',reject);server.listen(dceGuardAddress(identity),()=>{server.removeListener('error',reject);resolve();});});
   let released=false;return async()=>{if(released)return;await new Promise((resolve,reject)=>server.close(e=>e?reject(e):resolve()));released=true;};
 }
+
+// Explicit same-process composition: runtime and receipts share ONE
+// unchanged kernel reservation. A second process (including older
+// binaries) still cannot open either role while this reservation is held.
+export function createDceNativeGuardScope(identity){
+  guardDigest(identity);
+  const pin={networkId:identity.networkId,nodeId:identity.nodeId};
+  const held=new Set();
+  let queue=Promise.resolve(),releaseKernel=null,faulted=false;
+  const serial=fn=>{const next=queue.then(fn);queue=next.catch(()=>{});return next;};
+  return Object.freeze({acquire(candidate,purpose){return serial(async()=>{
+    if(candidate?.networkId!==pin.networkId||candidate?.nodeId!==pin.nodeId||!['runtime','receipts'].includes(purpose)||faulted)throw Error('Invalid or faulted DCE guard scope');
+    if(held.has(purpose))throw Object.assign(Error('DCE guard purpose already held'),{code:'EADDRINUSE'});
+    if(!releaseKernel)releaseKernel=await acquireDceNativeGuard(pin);
+    held.add(purpose);
+    let released=false;
+    return ()=>serial(async()=>{
+      if(released)return;
+      if(held.size===1){
+        try{await releaseKernel();}catch(e){faulted=true;throw e;}
+        releaseKernel=null;
+      }
+      held.delete(purpose);released=true;
+    });
+  });}});
+}

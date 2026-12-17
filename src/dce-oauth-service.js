@@ -21,13 +21,16 @@ function params(value,allowed){const p=new URLSearchParams(value),seen=new Set()
 // credentials. The caller MUST supply an authenticated, explicitly approving
 // owner-consent adapter; no default approval or public approval-code minting.
 // All stores must be durable and serialized by the independent authority.
-export function createDceOAuthService({issuer,keyId,privateKey,ownerSubject,authenticateOwner,authority,redirectOrigins,clock=Date.now}={}){
+export function createDceOAuthService({issuer,keyId,privateKey,ownerSubject,authenticateOwner,authority,redirectOrigins,desktop=false,accessTtlSeconds=600,clock=Date.now}={}){
   if(typeof authority!=='function'||typeof authenticateOwner!=='function'||typeof ownerSubject!=='string'||!ownerSubject.trim()||!Array.isArray(redirectOrigins)||!redirectOrigins.length)throw Error('Explicit independent OAuth owner approval and stores required');
   const redirects=new Set(redirectOrigins.map(value=>{const u=new URL(value);if(u.origin!==value||u.protocol!=='https:'||u.username||u.password)throw Error('Pinned HTTPS callback origin required');return u.origin;}));
   const refresh=new RefreshTokenRotation({authority:authority('refresh'),clock});
   const clients=new OAuthDynamicClients({authority:authority('clients'),clock});
-  const oauth=new PublicOAuthPkceGrants({issuer,keyId,privateKey,registeredClients:new Map(),clock,refreshRotation:refresh,dynamicClientRegistry:clients,codeAuthority:authority('codes'),accessAuthority:authority('access')});
-  const access=createPublicMcpAccess({issuer:oauth.issuer,trustedKeys:new Map([[keyId,createPublicKey(privateKey)]]),allowedSubjects:new Set([ownerSubject]),now:clock,statusReader:(_token,claims)=>oauth.isAccessActive(claims)});
+  const desktopId='codas-mac-desktop-v1',desktopCallback='http://127.0.0.1:49169/callback';
+  const registeredClients=desktop?new Map([[desktopId,[desktopCallback]]]):new Map();
+  const oauth=new PublicOAuthPkceGrants({accessTtlSeconds,issuer,keyId,privateKey,registeredClients,clock,refreshRotation:refresh,dynamicClientRegistry:clients,codeAuthority:authority('codes'),accessAuthority:authority('access')});
+  const verifier = {issuer:oauth.issuer,trustedKeys:new Map([[keyId,createPublicKey(privateKey)]]),allowedSubjects:new Set([ownerSubject]),now:clock};
+  const access=createPublicMcpAccess({...verifier,statusReader:(_token,claims)=>oauth.isAccessActive(claims)});
   const consent=authority('consent'),hash=value=>createHash('sha256').update(value).digest('hex');
   function consentDigest(grant,owner){return hash(JSON.stringify({issuer:oauth.issuer,subject:ownerSubject,owner:owner.identity,grant}));}
   function authorization(p){
@@ -38,9 +41,42 @@ export function createDceOAuthService({issuer,keyId,privateKey,ownerSubject,auth
     const u=new URL(request.url);if(u.origin!==oauth.issuer||request.url.length>8192)return json({error:'invalid_request'},400);
     try{
       if(u.pathname==='/.well-known/oauth-authorization-server'&&request.method==='GET'&&!u.search)return json({issuer:oauth.issuer,authorization_endpoint:oauth.issuer+'/authorize',token_endpoint:oauth.issuer+'/token',registration_endpoint:oauth.issuer+'/register',revocation_endpoint:oauth.issuer+'/revoke',response_types_supported:['code'],grant_types_supported:['authorization_code','refresh_token'],token_endpoint_auth_methods_supported:['none'],code_challenge_methods_supported:['S256'],scopes_supported:['mcp:invoke']});
-      if(u.pathname==='/oauth/token-status'&&request.method==='POST'&&!u.search){
+      // Internal path is absent from the public Worker's OAuth allowlist.
+      const internal=u.pathname==='/internal/tpn-status';
+      if((internal||u.pathname==='/oauth/token-status')&&request.method==='POST'&&!u.search){
         const token=request.headers.get('authorization')?.match(/^Bearer ([^\s]+)$/)?.[1];
-        try{const claims=await access.authorize(token);return json({active:true,issuer:oauth.issuer,resource:oauth.issuer+'/mcp',...claims});}catch(e){if(e.code==='invalid_token')return json({active:false},401);throw e;}
+        try{
+          if (!internal) return json({active:true,issuer:oauth.issuer,resource:oauth.issuer+'/mcp',...await access.authorize(token)});
+          // Keep the verified context in this invocation only. authorize()
+          // verifies signature and expiry before and after this live read.
+          let affinity, desktopClient, connectorClient;
+          const validator = createPublicMcpAccess({...verifier, statusReader: (_token, {tokenId, subject}) => {
+            if (!/^[A-Za-z0-9_-]{24}$/.test(tokenId)) return false;
+            const states = authority.readStatus();
+            const grant = states.get('access')?.[tokenId];
+            const now = clock();
+            if (!grant || grant.subject !== subject || !(grant.exp > Math.floor(now/1000)) ||
+                typeof grant.familyId !== 'string' || !grant.familyId) return false;
+            const active = Object.values(states.get('refresh') ?? {}).filter(r =>
+              r.familyId === grant.familyId && r.subject === subject &&
+              r.status === 'active' && r.expiresAt > now);
+            if (active.length !== 1) return false;
+            const client = active[0].clientId;
+            if (desktop) {
+              desktopClient = client === desktopId;
+              if (!desktopClient) {
+                const uris = states.get('clients')?.[client]?.redirect_uris;
+                connectorClient = Array.isArray(uris) && uris.length > 0 && uris.every(uri => {
+                  const origin = new URL(uri).origin;
+                  return redirects.has(origin) && ['https://chatgpt.com','https://chat.openai.com'].includes(origin);
+                });
+              }
+            }
+            affinity = hash(JSON.stringify(['tpn-v1',oauth.issuer,subject,grant.familyId]));
+            return true;
+          }});
+          const claims = await validator.authorize(token);
+          return json({active:true,affinity,desktopClient,connectorClient,issuer:oauth.issuer,resource:oauth.issuer+'/mcp',...claims});}catch(e){if(e.code==='invalid_token')return json({active:false},401);throw e;}
       }
       if(u.pathname==='/register'&&request.method==='POST'&&!u.search){
         const metadata=normalizePublicClientMetadata(JSON.parse(await body(request,'application/json')));
@@ -66,8 +102,8 @@ export function createDceOAuthService({issuer,keyId,privateKey,ownerSubject,auth
           // the authorization query, from this document. Chromium also
           // checks the registered callback on the form's 303 redirect.
           const callbackOrigin=new URL(grant.redirectUri).origin;
-          if(!redirects.has(callbackOrigin))throw fail();
-          return new Response(`<!doctype html><html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width"><title>Authorize Codas</title><main><h1>Authorize Codas</h1><p>Client: ${esc(grant.clientId)}</p><p>Callback: ${esc(grant.redirectUri)}</p><p>Allow this client to use your approved Codas workspaces, including on the replacement Core.</p><form method="post" action="/authorize">${hidden}<input type="hidden" name="owner_proof" value="${proof}"><button name="decision" value="approve">Approve</button><button name="decision" value="deny">Deny</button></form></main></html>`,{headers:{...headers,'referrer-policy':'strict-origin','content-type':'text/html; charset=utf-8','content-security-policy':"default-src 'none'; form-action 'self' "+callbackOrigin+"; base-uri 'none'; frame-ancestors 'none'",'x-frame-options':'DENY'}});
+          if(!redirects.has(callbackOrigin)&&!(desktop&&grant.clientId===desktopId&&grant.redirectUri===desktopCallback))throw fail();
+          return new Response(`<!doctype html><html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width"><title>Authorize Codas</title><main><h1>Authorize Codas</h1><p>Client: ${esc(grant.clientId)}</p><p>Callback: ${esc(grant.redirectUri)}</p><p>Allow this client to use your approved Codas workspaces, including on the replacement Core. ${grant.clientId===desktopId?'This local client may run commands as your user, edit files and interact with terminals. Approve only if you started the local Codas client.':''}</p><form method="post" action="/authorize">${hidden}<input type="hidden" name="owner_proof" value="${proof}"><button name="decision" value="approve">Approve</button><button name="decision" value="deny">Deny</button></form></main></html>`,{headers:{...headers,'referrer-policy':'strict-origin','content-type':'text/html; charset=utf-8','content-security-policy':"default-src 'none'; form-action 'self' "+callbackOrigin+"; base-uri 'none'; frame-ancestors 'none'",'x-frame-options':'DENY'}});
         }
         if(request.method!=='POST'||u.search)return json({error:'invalid_request',error_description:'Consent requires a fresh authorization form submission.'},400);
         if(request.headers.get('origin')!==oauth.issuer)return json({error:'invalid_request',error_description:'Consent form origin verification failed. Reopen authorization from the connector.'},400);

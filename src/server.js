@@ -1,3 +1,4 @@
+import { DCE_WORKSPACE_PROFILE } from './dce-workspace-tools.js';
 import http from "node:http";
 import { TrafficUsage, handleUsageRoute } from "./traffic-usage.js";
 import net from "node:net";
@@ -13,7 +14,7 @@ import {
 import { createRouterRuntime } from "./runtime.js";
 import { defaultStateDir, networkStatus } from "./private-state.js";
 import { acquireCoreProcessGuard } from "./network-identity.js";
-import { addRouterTools, deviceSnapshot, DCE_STATUS_TOOL, dceAcceptanceTools } from "./mcp-device-tools.js";
+import { addRouterTools, deviceSnapshot, dceDeviceSnapshot, DCE_STATUS_TOOL, dceAcceptanceTools, isDeviceListTool } from "./mcp-device-tools.js";
 import { coreDeviceInfo } from "./core-device-info.js";
 import { peerConnectivity } from "./peer-diagnostics.js";
 import { AGENT_SSE_PRESENCE_TTL_MS } from "./agent-timing.js";
@@ -124,18 +125,22 @@ async function authorizeDcePublicRequest(config, req, res) {
     await config.dcePublicAccess.authorize(bearerToken(req));
     return true;
   } catch (error) {
-    if (error?.code === "invalid_token") {
-      res.writeHead(401, {
-        "cache-control": "no-store", "content-type": "application/json",
-        ...config.dcePublicAccess.unauthorizedHeaders()
-      });
-      res.end(JSON.stringify({ error: "invalid_token" }));
-    } else {
-      // An unreadable or stale revocation source is an availability failure,
-      // not an indication that the public client must log in again.
-      sendJson(res, 503, { error: "authorization_state_unavailable" });
-    }
+    sendDceAccessError(config, res, error);
     return false;
+  }
+}
+
+function sendDceAccessError(config, res, error) {
+  if (error?.code === "invalid_token") {
+    res.writeHead(401, {
+      "cache-control": "no-store", "content-type": "application/json",
+      ...config.dcePublicAccess.unauthorizedHeaders()
+    });
+    res.end(JSON.stringify({ error: "invalid_token" }));
+  } else {
+    // An unreadable or stale revocation source is an availability failure,
+    // not an indication that the public client must log in again.
+    sendJson(res, 503, { error: "authorization_state_unavailable" });
   }
 }
 
@@ -158,14 +163,45 @@ async function routeMcpRequest(req, res, config, runtime) {
   // including workspace/token work, and keep the final dispatch guard.
   const acceptanceMetadata = config.dceAcceptanceStatus && !Array.isArray(payload) &&
     (payload?.method === 'tools/list' || (payload?.method === 'tools/call' &&
-      [DCE_STATUS_TOOL, 'codassol_list_devices'].includes(payload.params?.name)));
+      (payload.params?.name === DCE_STATUS_TOOL || isDeviceListTool(payload.params?.name))));
   if (config.dceAcceptanceStatus && !acceptanceMetadata) {
-    let permitted = false;
-    try { permitted = await config.dceRequestGuard() === true; } catch {}
-    if (!permitted) { sendJson(res, 503, { error: 'core_authority_unavailable' }); return true; }
+    // Independent online checks for the same request. Never cache a grant.
+    // Wait for both before local scope evaluation, preserving guard priority.
+    const [guard, access] = await Promise.allSettled([
+      Promise.resolve().then(() => config.dceRequestGuard(req)),
+      Promise.resolve().then(() => config.dcePublicAccess.authorize(bearerToken(req)))
+    ]);
+    if (guard.status !== "fulfilled" || guard.value !== true) {
+      sendJson(res, 503, { error: "core_authority_unavailable" });
+      return true;
+    }
+    if (access.status === "rejected") {
+      sendDceAccessError(config, res, access.reason);
+      return true;
+    }
+  } else if (config.dceAcceptanceStatus && !await authorizeDcePublicRequest(config, req, res)) return true;
+  // The remote adapter may only be invoked from a bound WSS request and
+  // must enforce target-local scope, original grant and a durable start.
+  // Local execution continues through the unchanged local scope checks.
+  if (config.dceDispatchRemote && !acceptanceMetadata && payload?.method === 'tools/call') {
+    const result=await config.dceDispatchRemote(req,payload);
+    if(result?.state!=='local'){
+      if(result?.state==='completed')sendJson(res,200,result.message);
+      else sendJson(res,result?.state==='denied'?403:result?.state==='unavailable'?503:502,{error:result?.state==='denied'?'dce_remote_scope_denied':result?.state==='unavailable'?'dce_remote_unavailable':'upstream_outcome_unknown'});
+      return true;
+    }
   }
-  if (config.dceAcceptanceStatus && !await authorizeDcePublicRequest(config, req, res)) return true;
   if (config.dceAuthorizePayload && await config.dceAuthorizePayload(payload) !== true) {
+    // A local-only Core cannot evaluate another device's directory grant.
+    // Report missing transport only after the public and lease checks above.
+    const target = payload?.params?.arguments?.device_id;
+    if (config.dceAcceptanceStatus && config.dceWorkspaceToolProfile === DCE_WORKSPACE_PROFILE &&
+        !config.dceDispatchRemote &&
+        payload?.method === 'tools/call' && payload.params?.name === 'open_workspace' &&
+        typeof target === 'string' && target.trim() && target !== runtime.localDeviceId) {
+      sendJson(res, 503, { error: 'dce_remote_unavailable' });
+      return true;
+    }
     sendJson(res, 403, { error: "dce_local_scope_denied" });
     return true;
   }
@@ -175,13 +211,13 @@ async function routeMcpRequest(req, res, config, runtime) {
   if (config.dceAcceptanceStatus && !Array.isArray(payload) &&
       (payload?.method === 'tools/list' || (payload?.method === 'tools/call' && payload.params?.name === DCE_STATUS_TOOL))) {
     if (!await authorizeDcePublicRequest(config, req, res)) return true;
-    if (await config.dceRequestGuard() !== true) {
+    if (await config.dceRequestGuard(req) !== true) {
       sendJson(res, 503, { error: 'core_authority_unavailable' });
       return true;
     }
     if (payload.method === 'tools/list') {
       if (payload.params?.cursor != null) { sendJson(res, 400, { error: 'invalid_cursor' }); return true; }
-      sendJson(res, 200, { jsonrpc: '2.0', id: payload.id, result: { tools: dceAcceptanceTools() } });
+      sendJson(res, 200, { jsonrpc: '2.0', id: payload.id, result: { tools: dceAcceptanceTools(config.dceWorkspaceToolProfile) } });
       return true;
     }
     const data = config.dceAcceptanceStatus();
@@ -191,18 +227,29 @@ async function routeMcpRequest(req, res, config, runtime) {
   }
 
   const deviceToolCall = !Array.isArray(payload) && payload?.method === "tools/call" &&
-    payload.params?.name === "codassol_list_devices";
+    isDeviceListTool(payload.params?.name);
   if (deviceToolCall) {
     if (!config.dcePublicAccess && !await validateOuterAuthorization(config, req)) {
       sendJson(res, 401, { error: "unauthorized" });
       return true;
     }
+    // Fetch the display projection before the final OAuth / authority proof.
+    // An election or revocation during this read must still fence the response.
+    const hasDceView=config.dceAcceptanceStatus&&typeof runtime.readDceNetworkView==='function';
+    // Only for an admitted DCE roster read. Probe concurrently so a slow
+    // backend cannot delay the response after its final authorization checks.
+    const [view,localHealth] = hasDceView ? await Promise.all([
+      runtime.readDceNetworkView().catch(()=>null), probeBackend(config)
+    ]) : [null,null];
     if (!await authorizeDcePublicRequest(config, req, res)) return true;
-    if (config.dceRequestGuard && await config.dceRequestGuard() !== true) {
+    if (config.dceRequestGuard && await config.dceRequestGuard(req) !== true) {
       sendJson(res, 503, { error: "core_authority_unavailable" });
       return true;
     }
-    const data = deviceSnapshot(runtime, await probeBackend(config));
+    const backendReachable=hasDceView ? localHealth : await probeBackend(config);
+    const data=hasDceView
+      ? dceDeviceSnapshot(runtime,backendReachable,view)
+      : deviceSnapshot(runtime,backendReachable);
     sendJson(res, 200, {
       jsonrpc: "2.0", id: payload.id,
       result: { content: [{ type: "text", text: JSON.stringify(data) }], structuredContent: data }
@@ -238,11 +285,15 @@ async function routeMcpRequest(req, res, config, runtime) {
         return true;
       }
     }
-    if (config.dceRequestGuard && await config.dceRequestGuard() !== true) {
+    if (config.dceRequestGuard && await config.dceRequestGuard(req) !== true) {
       sendJson(res, 503, { error: "core_authority_unavailable" });
       return true;
     }
-    response = await bufferedRequest(config, localRequest, forwardedBody);
+    // The workspace policy, public OAuth, fresh Owner decision and final
+    // authority check above also gate reads of advertised personal context.
+    const personal=config.dcePublicAccess&&config.dceRequestGuard&&config.dceObserveWorkspaceResult
+      ?config.dcePersonalContext:null;
+    response = (await personal?.read(payload)) ?? await bufferedRequest(config, localRequest, forwardedBody);
     if (config.dcePublicAccess && response.statusCode === 401) {
       // A failed *local* grant must not expose the backend's issuer or ask
       // the caller to replace its still-valid, stable public credential.
@@ -291,6 +342,20 @@ async function routeMcpRequest(req, res, config, runtime) {
     };
   }
 
+  if (config.dceObserveWorkspaceResult && response.statusCode >= 200 && response.statusCode < 300) {
+    const parsed = parseMcpResponseBody(response.headers["content-type"], response.body);
+    const matching = (Array.isArray(parsed) ? parsed : [parsed]).filter(m => m?.jsonrpc === "2.0" && m.id === payload.id);
+    if (matching.length !== 1) throw new Error("Unverified workspace response");
+    await config.dceObserveWorkspaceResult(payload, matching[0]);
+    if (config.dcePersonalContext && decision.deviceId === runtime.localDeviceId &&
+        config.dcePublicAccess && config.dceRequestGuard && payload.params?.name==='open_workspace') {
+      await config.dcePersonalContext.attach(matching[0]);
+      const body=Buffer.from(JSON.stringify(parsed));
+      if(body.length<=256*1024){
+        response={...response,headers:{'content-type':'application/json; charset=utf-8','cache-control':'no-store'},body};
+      }
+    }
+  }
   if (decision.openWorkspaceCalls.length && response.statusCode >= 200 && response.statusCode < 300) {
     const responsePayload = parseMcpResponseBody(
       response.headers["content-type"],
@@ -906,6 +971,10 @@ export function createRouterServer(config = loadConfig(), runtime = null) {
   const usage = new TrafficUsage({ stateDir: runtime?.stateDir || config.stateDir, persist: Boolean(runtime?.stateDir || config.stateDir) });
   const server = http.createServer(async (req, res) => {
     if (config.dceRequestGuard) {
+      if (config.dceBindRoute && config.dceBindRoute(req) !== true) {
+        sendJson(res, 403, { error: 'invalid_local_route_ticket' });
+        return;
+      }
       // The acceptance-only MCP handler owns its early/final checks. Do
       // not let an unguarded request traverse generic Router handlers.
       if (config.dceAcceptanceStatus && req.method === "POST" && req.url === "/mcp") {
@@ -918,7 +987,7 @@ export function createRouterServer(config = loadConfig(), runtime = null) {
         return;
       }
       let permitted = false;
-      try { permitted = await config.dceRequestGuard() === true; } catch {}
+      try { permitted = await config.dceRequestGuard(req) === true; } catch {}
       if (!permitted) {
         sendJson(res, 503, { error: "core_authority_unavailable" });
         return;
@@ -1102,7 +1171,7 @@ export async function startRouter(config = loadConfig(), runtime = null) {
       release = await acquireCoreProcessGuard(stateDir, activeRuntime.privateState.network.networkId);
     }
     server = createRouterServer(config, activeRuntime);
-    server.codassolRuntime = activeRuntime;
+    server.codasRuntime = activeRuntime;
     server.on("close", () => activeRuntime.peerMesh?.stop());
     if (release) {
       // Expose completion for orderly service shutdown/tests, but never force
@@ -1140,8 +1209,8 @@ if (isMain) {
     `Codas Router listening on http://${config.listenHost}:${config.listenPort} -> http://${config.backendHost}:${config.backendPort}`
   );
   const shutdown = () => {
-    server.codassolRuntime.agentHub.closeStreams();
-    server.codassolRuntime.networkPresence?.closeAll();
+    server.codasRuntime.agentHub.closeStreams();
+    server.codasRuntime.networkPresence?.closeAll();
     server.close(async () => {
       try { await server.codasCoreGuardReleased; process.exit(0); }
       catch { process.exit(1); }

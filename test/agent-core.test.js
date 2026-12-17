@@ -48,7 +48,7 @@ test("AgentHub delivers a job and resolves its result", async () => {
 });
 
 test("Router enrollment issues a per-device token and supports heartbeat/job/result", async () => {
-  const stateDir = await mkdtemp(path.join(os.tmpdir(), "codassol-router-state-"));
+  const stateDir = await mkdtemp(path.join(os.tmpdir(), "codas-router-state-"));
   const backend = http.createServer((_req, res) => res.end("ok"));
   const backendPort = await listen(backend);
   try {

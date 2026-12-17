@@ -27,15 +27,23 @@ test('changed revision, tampering, rejection and timeout cannot confirm a propos
   assert.equal(queue.decide({id:other.id,requestDigest:other.requestDigest,decision:'reject-review',currentContext:base}).status,'rejected');assert.throws(()=>confirm(queue,other,base));
   const expiring=queue.request(candidate(),base);now+=1000;assert.throws(()=>confirm(queue,expiring,base));assert.equal(queue.list().find(x=>x.id===expiring.id).status,'expired');
 });
-test('observer constraint, conflicting identity, and unexpected credential fields fail closed',()=>{
+test('invalid role, conflicting identity, and unexpected credential fields fail closed',()=>{
   const queue=new DceEnrollmentReview(),base=context(),device=candidate();
   queue.request(device,base);
   assert.throws(()=>queue.request({...device,label:'changed'},base));
   assert.throws(()=>queue.request({...candidate(),publicFingerprint:device.publicFingerprint},base));
   assert.throws(()=>queue.request({...device,privateKey:'not accepted'},base));
-  assert.throws(()=>queue.request({...candidate('android'),requestedRole:'core-candidate'},base));
+  assert.throws(()=>queue.request({...candidate('android'),requestedRole:'core'},base));
   assert.throws(()=>queue.request({...candidate(),label:'\u202e disguised'},base));
   assert.equal(queue.request(candidate('android'),base).device.requestedRole,'observer');
+});
+test('Android may request review as a Core candidate without granting membership or execution',()=>{
+  const queue=new DceEnrollmentReview(),base=context();
+  const r=queue.request({...candidate('android'),requestedRole:'core-candidate'},base);
+  assert.equal(r.device.requestedRole,'core-candidate');
+  const reviewed=confirm(queue,r,base);
+  assert.equal(reviewed.productionAuthorization,false);
+  assert.equal(reviewed.executionEnabled,false);
 });
 test('bounded pending queue cannot be silently overwritten',()=>{
   const queue=new DceEnrollmentReview(),base=context();

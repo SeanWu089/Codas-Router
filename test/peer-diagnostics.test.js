@@ -80,7 +80,7 @@ test('probe recovery clears failure counts; failed probes preserve last verified
 });
 
 test('authenticated device API and MCP snapshots expose only safe probe diagnostics', async (t) => {
-  const dir = await mkdtemp(path.join(os.tmpdir(), 'codassol-diagnostics-'));
+  const dir = await mkdtemp(path.join(os.tmpdir(), 'codas-diagnostics-'));
   t.after(() => rm(dir, { recursive: true, force: true }));
   const config = { stateDir: dir, localDeviceId: 'mac', localDeviceLabel: 'Mac', localRoots: ['/Users/demo'], listenHost: '127.0.0.1', listenPort: 0, backendHost: '127.0.0.1', backendPort: 1, peerProbeIntervalMs: 1000 };
   const runtime = await createRouterRuntime(config);

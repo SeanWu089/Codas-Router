@@ -1,5 +1,21 @@
 import {isNetworkId,isNodeId} from './network-identity.js';
 
+// Only inspect bounded WSS errors from the Core. Never pass arbitrary
+// Core response text into traces or consume the response sent to the client.
+const coreFailures = new Set(['authorization_state_unavailable','core_authority_unavailable','local_busy']);
+export async function classifyDceCoreFailure(response) {
+  if (response.status !== 503) return undefined;
+  try {
+    if (response.headers.get('content-type')?.split(';')[0].trim() !== 'application/json') return 'other';
+    const bytes = await response.clone().arrayBuffer();
+    if (bytes.byteLength > 1024) return 'other';
+    const code = JSON.parse(new TextDecoder().decode(bytes))?.error;
+    return coreFailures.has(code) ? code : 'other';
+  } catch {
+    return 'other';
+  }
+}
+
 // Read ONLY the transactionally committed Witness state. A caller-supplied
 // host, heartbeat, or cached previous Core can never select an upstream.
 export function selectDceCore({state,networkId,ownerId,now=Date.now()}){

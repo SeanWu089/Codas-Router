@@ -6,7 +6,7 @@ import test from "node:test";
 import { RouterPrivateState } from "../src/private-state.js";
 
 test("legacy state generates and persists a separate peer token", async (t) => {
-  const stateDir = await mkdtemp(path.join(os.tmpdir(), "codassol-v2-peer-token-"));
+  const stateDir = await mkdtemp(path.join(os.tmpdir(), "codas-v2-peer-token-"));
   t.after(() => rm(stateDir, { recursive: true, force: true }));
   await writeFile(path.join(stateDir, "router.json"), JSON.stringify({
     version: 1, pairingToken: "legacy-pairing-token", agents: {}

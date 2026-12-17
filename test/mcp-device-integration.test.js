@@ -51,15 +51,17 @@ test("MCP client discovers devices and routes a home path without leaking routin
   };
   const list = await invoke({ jsonrpc: "2.0", id: 1, method: "tools/list" });
   assert.equal(list.status, 200);
-  assert.deepEqual(list.body.result.tools.map((tool) => tool.name), ["open_workspace", "codassol_list_devices"]);
+  assert.deepEqual(list.body.result.tools.map((tool) => tool.name), ["open_workspace", "codas_list_devices"]);
   const devicesRequest = { jsonrpc: "2.0", id: 2, method: "tools/call", params: {
-    name: "codassol_list_devices", arguments: {}
+    name: "codas_list_devices", arguments: {}
   } };
   assert.equal((await invoke(devicesRequest, false)).status, 401);
   const listing = await invoke(devicesRequest);
   assert.equal(listing.status, 200);
   assert.equal(listing.body.result.structuredContent.devices[0].name, "Mac");
-  assert.equal(seen.filter((message) => message.params?.name === "codassol_list_devices").length, 0);
+  assert.equal(seen.filter((message) => message.params?.name === "codas_list_devices").length, 0);
+
+  assert.equal(seen.filter(message=>message.params?.name === "codas_list_devices").length,0);
 
   const opened = await invoke({ jsonrpc: "2.0", id: 3, method: "tools/call", params: {
     name: "open_workspace", arguments: { path: "~/Desktop", device_id: "local" }

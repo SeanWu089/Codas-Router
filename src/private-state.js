@@ -1,3 +1,4 @@
+import { codasEnv } from './codas-env.js';
 import { createHash, randomBytes, randomUUID, timingSafeEqual } from "node:crypto";
 import { mkdir, readFile, writeFile, readdir, open, unlink } from "node:fs/promises";
 import os from "node:os";
@@ -103,7 +104,7 @@ function safeString(value, name) {
 }
 
 export function defaultStateDir() {
-  return process.env.CODASSOL_STATE_DIR || path.join(os.homedir(), ".codassol");
+  return codasEnv(process.env, "STATE_DIR") || path.join(os.homedir(), ".codassol");
 }
 
 export class RouterPrivateState {

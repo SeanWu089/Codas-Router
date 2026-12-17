@@ -42,9 +42,9 @@ export class OnboardingController {
       ingress: this.#ingress?.status() ?? null,
       presence: this.#presence?.status() ?? { enabled: false, connected: false, state: "offline", executionEnabled: false },
       directoryGrant: this.#directoryGrant?.status() ?? null,
-      members: this.#server?.listening ? this.#server.codassolRuntime.privateState.listAgents().map(agent => ({
+      members: this.#server?.listening ? this.#server.codasRuntime.privateState.listAgents().map(agent => ({
         id: agent.id, name: agent.label, platform: agent.platform,
-        connected: this.#server.codassolRuntime.networkPresence.status(agent.id),
+        connected: this.#server.codasRuntime.networkPresence.status(agent.id),
         executionEnabled: false
       })) : [],
       executionEnabled: false };
@@ -84,8 +84,8 @@ export class OnboardingController {
     this.#ingress?.clear();
     this.#ingress = null;
     if (!server) return;
-    server.codassolRuntime.agentHub.closeStreams();
-    server.codassolRuntime.networkPresence?.closeAll();
+    server.codasRuntime.agentHub.closeStreams();
+    server.codasRuntime.networkPresence?.closeAll();
     server.closeAllConnections();
     await new Promise((resolve, reject) => server.close(error => error ? reject(error) : resolve()));
     await server.codasCoreGuardReleased;
@@ -126,7 +126,7 @@ export class OnboardingController {
               backendHost: "127.0.0.1", backendPort: 1, backendTimeoutMs: 1000
             });
             this.#ingress = new IngressVerifier({ allowLoopbackHttp: this.allowLoopbackHttp });
-            this.#server.codassolRuntime.ingressVerifier = this.#ingress;
+            this.#server.codasRuntime.ingressVerifier = this.#ingress;
           }
           return this.#status();
         case "stopCore":
@@ -152,7 +152,7 @@ export class OnboardingController {
               (!ingress || message.origin !== ingress.origin)) {
             throw new Error("Verify the selected HTTPS ingress before sharing a remote invitation");
           }
-          const grant = await this.#server.codassolRuntime.privateState.issueNetworkInvitation();
+          const grant = await this.#server.codasRuntime.privateState.issueNetworkInvitation();
           // A regular local invitation still works without a public endpoint.
           return { ...grant, ...(message.requireVerifiedIngress === true && ingress ? { coreOrigin: ingress.origin,
             ingressVerifiedAt: ingress.verifiedAt } : {}) };
@@ -160,7 +160,7 @@ export class OnboardingController {
           consent();
           await this.#require("network");
           if (!this.#server?.listening) throw new Error("Core is not running");
-          return this.#server.codassolRuntime.privateState.cancelNetworkInvitations();
+          return this.#server.codasRuntime.privateState.cancelNetworkInvitations();
         case "checkMember":
           await this.#require("member");
           return verifyNetworkMembership({ stateDir: this.stateDir, allowLoopbackHttp: this.allowLoopbackHttp });
@@ -191,10 +191,10 @@ export class OnboardingController {
         case "listMemberDirectory":
           consent();
           await this.#require("network");
-          if (!this.#server?.listening || !this.#server.codassolRuntime.privateState.getAgent(message.deviceId)) {
+          if (!this.#server?.listening || !this.#server.codasRuntime.privateState.getAgent(message.deviceId)) {
             throw new Error("Active member required");
           }
-          return this.#server.codassolRuntime.networkPresence.requestListing(message.deviceId);
+          return this.#server.codasRuntime.networkPresence.requestListing(message.deviceId);
         default: throw new Error("Unknown onboarding action");
       }
     });

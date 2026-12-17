@@ -27,7 +27,7 @@ function readBody(req) {
 }
 
 test("local DevSpace OAuth uses PKCE and keeps authorization local", async () => {
-  const directory = await mkdtemp(path.join(os.tmpdir(), "codassol-oauth-"));
+  const directory = await mkdtemp(path.join(os.tmpdir(), "codas-oauth-"));
   const ownerTokenPath = path.join(directory, "auth.json");
   await writeFile(ownerTokenPath, JSON.stringify({ ownerToken: "owner-secret" }));
 

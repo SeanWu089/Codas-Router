@@ -88,6 +88,30 @@ function protectedPath(value, home) {
  * inheriting an old grant. No policy changes are exposed over MCP or HTTP.
  * Callers must separately enforce file/command isolation at execution time.
  */
+// A machine-local pin can make one registered Git checkout eligible for
+// explicit native review. It never grants access by itself.
+export function devspaceProtection(home,appState) {
+  const value=path.join(home,'.devspace');
+  const pin=path.join(appState,'review-worktree.json');
+  return {value,allows(candidate){
+    try {
+      const file=(name,max)=>{
+        const st=fs.lstatSync(name);
+        if(!st.isFile()||st.nlink!==1||st.uid!==process.getuid()||st.size>max||fs.realpathSync(name)!==name)throw Error('Invalid pin');
+        return fs.readFileSync(name,'utf8');
+      };
+      if(path.dirname(candidate)!==path.join(value,'worktrees')||fs.realpathSync(candidate)!==candidate)return false;
+      if(fs.lstatSync(pin).mode&0o077)return false;
+      const {root,source,dev,ino}=JSON.parse(file(pin,16384));
+      const st=fs.lstatSync(candidate);
+      if(root!==candidate||!st.isDirectory()||st.uid!==process.getuid()||st.dev!==dev||st.ino!==ino)return false;
+      if(!contains(path.join(home,'Desktop'),source)||fs.realpathSync(source)!==source)return false;
+      const git=path.join(candidate,'.git'),meta=path.join(source,'.git','worktrees',path.basename(candidate));
+      return file(git,4096).trim()==='gitdir: '+meta&&file(path.join(meta,'gitdir'),4096).trim()===git;
+    }catch{return false;}
+  }};
+}
+
 export class LocalWorkspacePolicy {
   #grants = new Map();
   #leases = new Map();
@@ -96,7 +120,10 @@ export class LocalWorkspacePolicy {
 
   constructor({ home = os.homedir(), protectedRoots = [], state = null } = {}) {
     this.#home = directory(path.resolve(home), path.resolve(home)).path;
-    this.#protected = protectedRoots.map((value) => ({ value, initial: protectedPath(value, this.#home) }));
+    this.#protected = protectedRoots.map(entry=>{
+      const value=typeof entry==='string'?entry:entry.value;
+      return {value,initial:protectedPath(value,this.#home),allows:entry.allows};
+    });
     if (state !== null) this.#restore(state);
   }
 
@@ -105,7 +132,11 @@ export class LocalWorkspacePolicy {
   }
 
   #checkProtected(canonical) {
-    const roots = this.#protected.flatMap(({ value, initial }) => [initial, protectedPath(value, this.#home)]);
+    const roots = this.#protected.flatMap(({ value, initial, allows }) => {
+      const current=protectedPath(value,this.#home);
+      if(value===path.join(this.#home,'.devspace')&&current===value&&initial===value&&allows?.(canonical)===true)return [];
+      return [initial,current];
+    });
     if (contains(canonical, this.#home) || canonical === path.parse(canonical).root ||
         roots.some((root) => contains(root, canonical) || contains(canonical, root))) {
       fail("PROTECTED_ROOT", "This directory overlaps a protected location");

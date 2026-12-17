@@ -1,8 +1,12 @@
 /** Router-local MCP metadata and discovery. Never includes credentials or peer URLs. */
 import { peerConnectivity } from "./peer-diagnostics.js";
+import { DCE_WORKSPACE_PROFILE, workspaceLiteTools } from "./dce-workspace-tools.js";
+export const CODAS_DEVICE_TOOL = "codas_list_devices";
+// Existing connectors may retain the old name until their catalog is refreshed.
+export const isDeviceListTool = name => name === CODAS_DEVICE_TOOL;
 const DEVICE_TOOL = {
-  name: "codassol_list_devices",
-  description: "Discover the user's registered Codas devices and their current routing readiness. Use this before choosing a computer when the user has not specified one; ask the user when more than one candidate fits. Device presence alone does not guarantee command execution.",
+  name: CODAS_DEVICE_TOOL,
+  description: "Discover the user's registered Codas devices and their current routing readiness. DCE includes network members without execution routes. Presence and Core eligibility do not grant workspace access. Use this before choosing a computer when the user has not specified one; ask the user when more than one candidate fits. Workspace operations still require target authorization.",
   inputSchema: { type: "object", properties: {}, additionalProperties: false },
   annotations: { readOnlyHint: true, destructiveHint: false, idempotentHint: true }
 };
@@ -10,7 +14,7 @@ const DEVICE_TOOL = {
 // Explicit, read-only DCE acceptance surface. Do not advertise backend
 // mutation tools when the isolated Router policy would reject them.
 export const DCE_STATUS_TOOL = 'codas_dce_status';
-export function dceAcceptanceTools() {
+export function dceAcceptanceTools(profile,options) {
   const readOnly = { readOnlyHint: true, destructiveHint: false, idempotentHint: true };
   const tools = [
     { name: DCE_STATUS_TOOL, description: 'Read a fresh DCE Core receipt. Distinct from the legacy Codas device directory.', inputSchema: { type: 'object', properties: {}, additionalProperties: false }, annotations: readOnly },
@@ -20,7 +24,8 @@ export function dceAcceptanceTools() {
   ];
   // Explicit per-tool auth metadata; the public catalog contains no device
   // names, roots, credentials, grant state, or dynamically discovered data.
-  return tools.map(tool=>({...tool,securitySchemes:[{type:'oauth2',scopes:['mcp:invoke']}],_meta:{securitySchemes:[{type:'oauth2',scopes:['mcp:invoke']}]}}));
+  const catalog=profile===DCE_WORKSPACE_PROFILE?[...tools.slice(0,2),...workspaceLiteTools(options)]:tools;
+  return catalog.map(tool=>({...tool,securitySchemes:[{type:'oauth2',scopes:['mcp:invoke']}],_meta:{securitySchemes:[{type:'oauth2',scopes:['mcp:invoke']}]}}));
 }
 
 export function addRouterTools(message) {
@@ -29,7 +34,7 @@ export function addRouterTools(message) {
     if (tool.name !== "open_workspace") return tool;
     return {
       ...tool,
-      description: `${tool.description || "Open a DevSpace workspace."} For Codas routing, optionally specify device_id from codassol_list_devices to open the path on a particular computer.`,
+      description: `${tool.description || "Open a DevSpace workspace."} For Codas routing, optionally specify device_id from codas_list_devices to open the path on a particular computer.`,
       inputSchema: {
         ...tool.inputSchema,
         properties: {
@@ -75,4 +80,28 @@ export function deviceSnapshot(runtime, localBackendReachable) {
   });
   devices.sort((a, b) => Number(b.isThisDevice) - Number(a.isThisDevice) || a.name.localeCompare(b.name, "en"));
   return { version: 1, localDeviceId: runtime.localDeviceId, devices };
+}
+
+// Only called with the authenticated, ledger-verified network projection.
+// This is metadata: never register members, bind workspaces or grant roots.
+export function dceDeviceSnapshot(runtime, localBackendReachable, view) {
+  const localId=runtime.localDeviceId;
+  const base=deviceSnapshot(runtime,localBackendReachable);
+  const byId=new Map(base.devices.map(d=>[d.id,d]));
+  const valid=view?.version===1&&view.localId===localId&&Array.isArray(view.devices)&&
+    Number.isSafeInteger(view.epoch)&&view.devices.some(d=>d.id===localId);
+  if(!valid)return {...base,networkViewAvailable:false,devices:base.devices.filter(d=>d.isThisDevice).map(d=>({...d,presence:'unknown',coreEligible:null,isCore:null,executionRouteRegistered:!!runtime.devices.get(d.id)}))};
+  const devices=view.devices.filter(d=>!runtime.privateState?.isAgentRevoked?.(d.id)).map(d=>{
+    const existing=byId.get(d.id),local=d.id===localId;
+    const route=runtime.devices.get(d.id);
+    return {
+      ...(existing??{id:d.id,kind:'member',isThisDevice:local,backendReachable:null,connectivity:null,authorizedRoots:[],executionVerified:null}),
+      name:d.name,platform:d.platform,
+      status:local&&!localBackendReachable?'degraded':d.presence,
+      presence:d.presence,coreEligible:d.eligible===true,isCore:d.id===view.coreId,
+      executionRouteRegistered:!!route
+    };
+  });
+  devices.sort((a,b)=>Number(b.isThisDevice)-Number(a.isThisDevice)||a.name.localeCompare(b.name,'en'));
+  return {version:1,localDeviceId:localId,networkViewAvailable:true,epoch:view.epoch,coreId:view.coreId,pending:view.pending,devices};
 }

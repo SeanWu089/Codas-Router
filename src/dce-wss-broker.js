@@ -1,5 +1,5 @@
 import {randomUUID} from 'node:crypto';
-import {encodeWssMessage,parseWssMessage,validMessageId,validRoute,sameDceRoute,safeHeaders,readWssBody,responseFromWss,unavailable,unknownOutcome,WSS_TIMEOUT_MS} from './dce-wss-protocol.js';
+import {encodeWssMessage,parseWssMessage,validMessageId,validRoute,sameDceRoute,safeHeaders,readWssBody,decodeWssBody,responseFromWss,unavailable,unknownOutcome,WSS_TIMEOUT_MS} from './dce-wss-protocol.js';
 
 // Injected adapters read committed authority and authenticated sockets from
 // the same DO. Socket attachments contain identity metadata, never tokens.
@@ -25,9 +25,16 @@ export function createDceWssBroker({readRoute,findSocket,timeoutMs=WSS_TIMEOUT_M
     let frame;try{frame=encodeWssMessage({type:'request',id,route,deadline,headers,body});}catch{return Response.json({error:'request_too_large'},{status:413});}
     return new Promise(resolve=>{
       const timer=setTimeout(()=>finish(id,unknownOutcome()),timeoutMs);
-      pending.set(id,{socket,route,deadline,resolve,timer});
+      pending.set(id,{socket,route,deadline,resolve,timer,headers,body});
       try{if(!sameDceRoute(route,readRoute())||findSocket(route.nodeId)!==socket)return finish(id,unavailable());socket.send(frame);}catch{finish(id,unknownOutcome());}
     });
   }
-  return {dispatch,receive,close,pendingCount:()=>pending.size};
+  function remoteContext(socket,id,consume=false){
+    const p=pending.get(id);
+    if(!p||p.socket!==socket||clock()>=p.deadline||!sameDceRoute(p.route,readRoute())||findSocket(p.route.nodeId)!==socket||consume&&p.remoteUsed)return null;
+    const auth=p.headers.authorization;
+    if(typeof auth!=='string'||!/^Bearer [^\s]+$/.test(auth))return null;
+    try{const context={token:auth.slice(7),payload:JSON.parse(decodeWssBody(p.body).toString('utf8')),deadline:p.deadline,route:p.route};if(consume)p.remoteUsed=true;return context;}catch{return null;}
+  }
+  return {dispatch,receive,close,remoteContext,pendingCount:()=>pending.size};
 }

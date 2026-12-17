@@ -8,7 +8,7 @@ export function createBetaExecutionPolicy({root,nodeId,active=()=>false}={}) {
     if(['initialize','notifications/initialized','tools/list','ping'].includes(payload.method))return true;
     if(payload.method!=='tools/call'||!exact(payload.params,['name'],['arguments']))return false;
     const {name,arguments:args={}}=payload.params;
-    if(name==='codassol_list_devices'||name==='codas_dce_status')return exact(args,[]);
+    if(['codas_list_devices','codas_dce_status'].includes(name))return exact(args,[]);
     if(name==='open_workspace')return exact(args,['path'],['mode','device_id'])&&args.path===root&&(args.mode===undefined||args.mode==='checkout')&&(args.device_id===undefined||args.device_id===nodeId);
     // The Router additionally rejects unbound/other-node workspace handles.
     if(name==='read')return exact(args,['workspace_id','path'])&&typeof args.workspace_id==='string'&&args.workspace_id.length>0&&args.path==='marker.txt';

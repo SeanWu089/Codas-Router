@@ -1,3 +1,4 @@
+import { codasEnv } from './codas-env.js';
 import { readMacDevspaceRoots } from './local-devspace-roots.js';
 
 function parsePort(value, fallback, name) {
@@ -19,18 +20,18 @@ function splitRoots(value) {
 
 export function loadConfig(env = process.env, {platform = process.platform, readRoots = env => readMacDevspaceRoots({env})} = {}) {
   return {
-    listenHost: env.CODASSOL_LISTEN_HOST || "127.0.0.1",
-    listenPort: parsePort(env.CODASSOL_LISTEN_PORT, 17676, "CODASSOL_LISTEN_PORT"),
-    backendHost: env.CODASSOL_BACKEND_HOST || "127.0.0.1",
-    backendPort: parsePort(env.CODASSOL_BACKEND_PORT, 7676, "CODASSOL_BACKEND_PORT"),
-    backendTimeoutMs: Number.parseInt(env.CODASSOL_BACKEND_TIMEOUT_MS || "15000", 10),
-    stateDir: env.CODASSOL_STATE_DIR,
-    localDeviceId: env.CODASSOL_LOCAL_DEVICE_ID || "local",
-    localDeviceLabel: env.CODASSOL_LOCAL_DEVICE_LABEL || "Local computer",
-    localRoots: platform === 'darwin' ? readRoots(env) : splitRoots(env.CODASSOL_LOCAL_ROOTS),
+    listenHost: codasEnv(env, "LISTEN_HOST") || "127.0.0.1",
+    listenPort: parsePort(codasEnv(env, "LISTEN_PORT"), 17676, "CODAS_LISTEN_PORT"),
+    backendHost: codasEnv(env, "BACKEND_HOST") || "127.0.0.1",
+    backendPort: parsePort(codasEnv(env, "BACKEND_PORT"), 7676, "CODAS_BACKEND_PORT"),
+    backendTimeoutMs: Number.parseInt(codasEnv(env, "BACKEND_TIMEOUT_MS") || "15000", 10),
+    stateDir: codasEnv(env, "STATE_DIR"),
+    localDeviceId: codasEnv(env, "LOCAL_DEVICE_ID") || "local",
+    localDeviceLabel: codasEnv(env, "LOCAL_DEVICE_LABEL") || "Local computer",
+    localRoots: platform === 'darwin' ? readRoots(env) : splitRoots(codasEnv(env, "LOCAL_ROOTS")),
     localRootsAuthoritative: platform === 'darwin',
-    peersFile: env.CODASSOL_PEERS_FILE || null,
-    allowInsecurePeers: env.CODASSOL_ALLOW_INSECURE_PEERS === "1",
-    peerProbeIntervalMs: Number.parseInt(env.CODASSOL_PEER_PROBE_INTERVAL_MS || "10000", 10)
+    peersFile: codasEnv(env, "PEERS_FILE") || null,
+    allowInsecurePeers: codasEnv(env, "ALLOW_INSECURE_PEERS") === "1",
+    peerProbeIntervalMs: Number.parseInt(codasEnv(env, "PEER_PROBE_INTERVAL_MS") || "10000", 10)
   };
 }

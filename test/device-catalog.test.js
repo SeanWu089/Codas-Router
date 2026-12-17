@@ -10,7 +10,7 @@ import { createRouterRuntime } from "../src/runtime.js";
 import { startRouter } from "../src/server.js";
 
 async function tmp(t) {
-  const dir = await mkdtemp(path.join(os.tmpdir(), "codassol-catalog-"));
+  const dir = await mkdtemp(path.join(os.tmpdir(), "codas-catalog-"));
   t.after(() => rm(dir, { recursive: true, force: true }));
   return dir;
 }

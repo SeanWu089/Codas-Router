@@ -9,6 +9,8 @@ function exactKeys(value,keys){return value!==null && typeof value==='object' &&
 // DCE v2 is intentionally not interchangeable with the recipient-bound v1
 // handoff checkpoint. Neither current leader nor local role belongs here.
 // Credential hashes are private authorization state, never public metadata.
+// Core eligibility is owner-approved, not inferred from the operating system.
+// Consent, runtime readiness, and live authority are still mandatory.
 export function validateDceLedger(value){
   if(!exactKeys(value,['version','networkId','ownerId','revision','nodes']) || value.version!==2 ||
       !isNetworkId(value.networkId)||!isNetworkId(value.ownerId)||value.networkId===value.ownerId||
@@ -20,7 +22,7 @@ export function validateDceLedger(value){
         ids.has(n.nodeId)||typeof n.label!=='string'||n.label!==n.label.trim()||!n.label||n.label.length>80||
         /[\x00-\x1f\x7f]/.test(n.label)||!platforms.has(n.platform)||!HASH.test(n.credentialHash??'')||hashes.has(n.credentialHash)||
         typeof n.coreAllowed!=='boolean'||typeof n.revoked!=='boolean'||
-        (n.coreAllowed&&(n.revoked||n.platform==='android')))throw new Error('Invalid DCE node');
+        (n.coreAllowed&&n.revoked))throw new Error('Invalid DCE node');
     ids.add(n.nodeId);hashes.add(n.credentialHash);
     return {nodeId:n.nodeId,label:n.label,platform:n.platform,credentialHash:n.credentialHash,coreAllowed:n.coreAllowed,revoked:n.revoked};
   }).sort((a,b)=>a.nodeId<b.nodeId?-1:a.nodeId>b.nodeId?1:0);
