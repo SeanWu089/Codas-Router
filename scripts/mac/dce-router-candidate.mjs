@@ -32,7 +32,7 @@ if(!path.isAbsolute(configDir))throw Error('Absolute local DevSpace configuratio
 const oauth=new DevSpaceLocalOAuth({baseUrl:'http://127.0.0.1:'+config.backendPort,ownerTokenPath:path.join(configDir,'auth.json')});
 let pendingToken;
 const accessToken=()=>pendingToken??(pendingToken=oauth.accessToken().finally(()=>{pendingToken=null;}));
-const localTools=new Set(['codassol_list_devices','open_workspace','read','apply_patch','exec_command','write_stdin','show_changes']);
+const localTools=new Set(['codas_list_devices','open_workspace','read','apply_patch','exec_command','write_stdin','show_changes']);
 const authorizePayload=payload=>running&&payload?.jsonrpc==='2.0'&&!Array.isArray(payload)&&(['initialize','notifications/initialized','tools/list','ping'].includes(payload.method)||(payload.method==='tools/call'&&localTools.has(payload.params?.name)));
 candidate=await startDceDesktopCandidate({directory,localRouter:{label:config.localDeviceLabel||os.hostname(),roots:config.localRoots,backendPort:config.backendPort,hasConsent:()=>running,checkBackend,accessToken,authorizePayload}});
 if(!running){await candidate?.stop();}else if(!candidate)throw Error('Candidate profile missing');

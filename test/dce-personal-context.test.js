@@ -1,0 +1,32 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import {mkdtemp,realpath,rm,writeFile,mkdir,link,symlink} from 'node:fs/promises';
+import os from 'node:os';
+import path from 'node:path';
+import {personalContext} from '../clients/macos/runtime/personal-context.mjs';
+
+test('Mac personal descriptions are exact, workspace-bound, unchanged and link-free',async t=>{
+  const home=await realpath(await mkdtemp(path.join(os.tmpdir(),'dce-context-')));
+  t.after(()=>rm(home,{recursive:true,force:true}));
+  await mkdir(home+'/.codex');
+  await writeFile(home+'/.codex/AGENTS.md','rules');
+  const base=home+'/.agents/skills/';
+  for(const dir of ['good','alias','linked'])await mkdir(base+dir,{recursive:true});
+  const file=base+'good/SKILL.md';
+  await writeFile(file,'---\nvalid\n---\nfirst\nsecond');
+  await writeFile(base+'private.txt','---\nother\n---\nsecret');
+  await link(base+'private.txt',base+'linked/SKILL.md');
+  await symlink(base+'private.txt',base+'alias/SKILL.md');
+  const ctx=personalContext({home,parseYaml:name=>({name,description:'demo'})});
+  const data={workspace_id:'a'};
+  await ctx.attach({result:{structuredContent:data}});
+  assert.deepEqual(data.skills.map(x=>x.name),['valid']);
+  assert.equal(data.agents_files[0].content,'rules');
+  const read=(path,id='a')=>ctx.read({params:{name:'read',arguments:{workspace_id:id,path,offset:4,limit:1}}});
+  const name=data.skills[0].path;
+  assert.match(JSON.parse((await read(name)).body).result.structuredContent.result,/^first\n\[More/);
+  assert.equal((await read(name,'b')).statusCode,403);
+  for(const p of ['~/.codex/auth.json','~/.agents/skills/private.txt',name+'/../other'])assert.equal((await read(p)).statusCode,403);
+  await writeFile(file,'changed');
+  assert.equal((await read(name)).statusCode,403);
+});
